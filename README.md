@@ -2,7 +2,29 @@
 
 A community project to modernize **Aliens versus Predator 2** (Monolith, 2001) and its expansion **Primal Hunt** (Third Law, 2002) for current PCs. We do this by reverse-engineering and replacing the LithTech Talon engine one piece at a time, without breaking compatibility with the existing 1.0.9.6 multiplayer community.
 
-> **Status: renderer milestone 2 in progress.** Our own Direct3D 11 renderer draws AVP2's menus, HUD and the **textured level geometry**, with correct window placement and borderless fullscreen. Lighting (lightmaps), characters, sprites, effects and the sky are still missing, so it's **not playable yet**. See [src/renderer/d3d11](src/renderer/d3d11/README.md) and [runtime findings](docs/runtime-findings.md). See [docs/ROADMAP.md](docs/ROADMAP.md) for the plan and [docs/FINDINGS.md](docs/FINDINGS.md) for what we've learned so far.
+> **Status: playable test builds.** Our own Direct3D 11 renderer (`avp2m_d3d11.ren`) runs the AVP2 and Primal Hunt campaigns. It draws levels with lightmaps and animated lights, characters and weapons, sprites, particles, dynamic lights and the sky. It has also been checked level by level against the original renderer with automated screenshot sweeps. It's still a test build: please report anything that looks different from the original. See [src/renderer/d3d11](src/renderer/d3d11/README.md), [runtime findings](docs/runtime-findings.md), [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/FINDINGS.md](docs/FINDINGS.md).
+
+### What you get today
+
+- **Widescreen (Hor+):** on a 16:9 or 21:9 monitor the 3D view fills the screen with a wider field of view. Menus stay 4:3, and the HUD moves out to the screen edges.
+- **Borderless fullscreen and windowed mode** at your desktop resolution, with smooth alt-tab.
+- **Frame rate cap** (`avp2m_maxfps`) in addition to vsync.
+- **Fixes:**
+  - The Primal Hunt Zeta Site crash (a bug in the game code, patched in memory).
+  - Stretched heads in Primal Hunt cutscenes (a bug in the model data).
+  - Invisible helper brushes that the original engine never drew (water volumes, occluders).
+  - See-through surfaces (grates, mist) drawn solid.
+- **Nothing on disk is modified:** the game's own files stay stock, so multiplayer servers see an unmodified game.
+
+## Trying it
+
+1. Install AVP2 (patched to 1.0.9.6) and, if you want, Primal Hunt. Keep a copy of the folder if you like to experiment.
+2. Copy `avp2m_d3d11.ren` next to `lithtech.exe` in the game folder.
+3. Start the game with `+RenderDll avp2m_d3d11.ren` added to the command line, or set `"RENDERDLL" "avp2m_d3d11.ren"` in `autoexec.cfg`. Note that the engine writes command-line settings back to `autoexec.cfg` when it exits.
+4. Settings are console variables (open the console in game, or add `+name value` to the command line). The full list is in [src/renderer/d3d11/README.md](src/renderer/d3d11/README.md). The ones most people want are `avp2m_widescreen`, `avp2m_hudedges`, `avp2m_maxfps` and `avp2m_vsync`.
+5. To go back to the original renderer, remove the `RenderDll` setting (the engine falls back to `d3d.ren`).
+
+For online play, install the community [Master Server Patch](https://www.avpunknown.com) from AvP Unknown first. It's what lists servers since the official master went offline.
 
 ## Goals
 
@@ -28,10 +50,11 @@ This repository contains **no game files**: no executables, DLLs, `.rez` archive
 |---|---|
 | `tools/` | Research utilities (REZ extractor, PE inventory, REA renderer-slot comparison) |
 | `src/renderer/` | Renderer interface header (`render_struct.h`) |
-| `src/renderer/d3d11/` | `avp2m_d3d11.ren`: Direct3D 11 renderer (milestone 1: 2D + presentation) |
+| `src/renderer/d3d11/` | `avp2m_d3d11.ren`: the Direct3D 11 renderer |
 | `src/trace/` | `avp2m_trace.ren`: logging proxy renderer for both games |
 | `tests/` | Self-tests (fake engine + fake renderer) |
 | `cmake/` | MinGW-w64 i686 toolchain file |
+| `src/compat/` | In-memory game fixes and cursor hooks, used by the renderer |
 | `src/hooks/` | Engine fix and hook layer (planned) |
 | `docs/` | Roadmap, findings, file-format notes |
 
