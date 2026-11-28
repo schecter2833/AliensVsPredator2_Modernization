@@ -3411,6 +3411,53 @@ static void render_world(const uint8_t *sd)
 /* ------------------------------------------------------------------ */
 /* Slot implementations                                                 */
 /* ------------------------------------------------------------------ */
+
+/* Window message log (focus, minimise, close): the game window's procedure belongs to the engine; we
+ * subclass it only to log, then pass every message on unchanged. */
+static WNDPROC g_old_wndproc;
+static int g_keepalive = 1;
+static HWND g_sub_hwnd;
+static LRESULT CALLBACK log_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    static int n;
+    if (n < 400) {
+        const char *name = NULL;
+        switch (m) {
+        case WM_ACTIVATEAPP: name = "WM_ACTIVATEAPP"; break;
+        case WM_ACTIVATE:    name = "WM_ACTIVATE"; break;
+        case WM_SIZE:        name = "WM_SIZE"; break;
+        case WM_CLOSE:       name = "WM_CLOSE"; break;
+        case WM_DESTROY:     name = "WM_DESTROY"; break;
+        case WM_QUIT:        name = "WM_QUIT"; break;
+        case WM_SYSCOMMAND:  name = "WM_SYSCOMMAND"; break;
+        case WM_KILLFOCUS:   name = "WM_KILLFOCUS"; break;
+        case WM_SETFOCUS:    name = "WM_SETFOCUS"; break;
+        case WM_ENDSESSION:  name = "WM_ENDSESSION"; break;
+        }
+        if (name) { n++; rlog("window: %s wparam %08lx lparam %08lx", name, (unsigned long)w, (unsigned long)l); }
+    }
+    /* Losing focus: the engine answers WM_ACTIVATEAPP(FALSE) in fullscreen by shutting the renderer
+       down, after which the game exits (AVP2's old alt-tab problem). Our fullscreen is a borderless
+       window with no display mode to restore, so the engine doesn't need to hear about it: the game
+       keeps running behind other windows (avp2m_keepalive 0 restores the old behaviour). */
+    if (m == WM_ACTIVATEAPP && !w && g_keepalive && !g_windowed) {
+        rlog("window: focus lost, kept running (avp2m_keepalive)");
+        return 0;
+    }
+    return CallWindowProcA(g_old_wndproc, h, m, w, l);
+}
+static void hook_window_log(HWND h)
+{
+    g_keepalive = cvar_int("avp2m_keepalive", 1);
+    if (!h || h == g_sub_hwnd || (!cvar_int("avp2m_winlog", 1) && !g_keepalive)) return;
+    if (g_sub_hwnd && g_old_wndproc && IsWindow(g_sub_hwnd) &&
+        (WNDPROC)GetWindowLongPtrA(g_sub_hwnd, GWLP_WNDPROC) == log_wndproc)
+        SetWindowLongPtrA(g_sub_hwnd, GWLP_WNDPROC, (LONG_PTR)g_old_wndproc);
+    g_old_wndproc = (WNDPROC)SetWindowLongPtrA(h, GWLP_WNDPROC, (LONG_PTR)log_wndproc);
+    g_sub_hwnd = g_old_wndproc ? h : NULL;
+}
+
+
 static int __cdecl r_init(RenderInit *init)
 {
     D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0 };
@@ -3419,6 +3466,7 @@ static int __cdecl r_init(RenderInit *init)
 
     init->version = AVP2M_RENDER_VERSION;
     g_hwnd = (HWND)init->main_window;
+    hook_window_log(g_hwnd);
     g_w = init->mode.width ? init->mode.width : 640;
     g_h = init->mode.height ? init->mode.height : 480;
     g_windowed = cvar_int("windowed", 0) == 1;
@@ -3464,6 +3512,10 @@ static int __cdecl r_init(RenderInit *init)
 static void __cdecl r_term(int full)
 {
     rlog("Term(%d)", full);
+    if (g_sub_hwnd && g_old_wndproc && IsWindow(g_sub_hwnd) &&
+        (WNDPROC)GetWindowLongPtrA(g_sub_hwnd, GWLP_WNDPROC) == log_wndproc)
+        SetWindowLongPtrA(g_sub_hwnd, GWLP_WNDPROC, (LONG_PTR)g_old_wndproc);   /* this DLL may be unloaded next */
+    g_sub_hwnd = NULL;
     flush_batch();
     release_device();
 }

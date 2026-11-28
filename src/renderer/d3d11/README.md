@@ -66,6 +66,8 @@ Console variables:
 | `avp2m_skypass` | 1 | 0 skips the sky pass (diagnostics). Read per frame. |
 | `avp2m_wmvis` | 1 | Draws world-model BSPs (doors, volumes) only while a visible object uses them; 0 draws all of them (diagnostics). Read live. |
 | `avp2m_worldtrans` | 1 | Draws transparent-flagged level surfaces (surface flag 0x08: grates, glass, mist and grime overlays) alpha-blended after the solid world; 0 draws them solid with an alpha cut-off (old behaviour). Read at level load. |
+| `avp2m_keepalive` | 1 | In fullscreen, keeps the game running when it loses focus (alt-tab) instead of letting the engine shut down and exit. Read at startup. |
+| `avp2m_winlog` | 1 | Logs the game window's activate, focus, size and close messages. Read at startup. |
 | `avp2m_shadowlm` | 2 | Shadow-mask light animations: 0 off, 1 colour x mask, 2 colour x mask x falloff x N.L. Read at level load. |
 | `avp2m_lightanims` | 1 | 0 stops relighting animated lightmaps (diagnostics). Read live. |
 | `avp2m_hidemask` / `avp2m_hidematch` | 0 | Diagnostics: hide level surfaces whose flags & mask == match (decimal values). Read at level load. |

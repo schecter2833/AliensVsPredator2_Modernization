@@ -193,3 +193,14 @@ All 43 base levels were run again in three batches (Marine, Predator, Alien).
   - Four level runs ended early with a normal `Term`, no crash log and no `avp2m_quitafter` line: `m1s1` (30 s), `p1s1` (34 s), `a1s2` (20 s), and `exa3s3` in the PH sweep. In the first sweep `m1s1`, `p1s1` and `a1s2` ran their full 70 s. Two of them coincided with the remote-control tool hiding windows, so the suspicion is that the game quits when it is minimised or loses focus in borderless fullscreen. To be reproduced on purpose.
   - `m6s1` still shows a few white floor patches; not yet compared with the stock renderer.
   - The `p1s1` "Time:" box can still split while it animates open.
+
+## Alt-tab: the game no longer quits when it loses focus
+
+Reproduced on purpose in AVP2 `m2s1`, borderless fullscreen: with the game running, bringing File Explorer to the front made the engine shut down the renderer (`Term`) on `WM_ACTIVATEAPP(FALSE)`, and then the process exited. That is the early exits seen in the screenshot sweeps (the remote-control tool hides windows), and very likely AVP2's long-standing "dies on alt-tab" behaviour.
+
+The renderer now subclasses the game window, logging only. It doesn't pass `WM_ACTIVATEAPP(FALSE)` on to the engine when the game is fullscreen; our fullscreen is a borderless window, so there is no display mode to restore (`avp2m_keepalive`, default 1). Test result:
+- focus lost at 28.8 s: the game keeps running behind Explorer (frame rate logged every 10 s)
+- clicked back at 58.4 s: `WM_ACTIVATEAPP(TRUE)` reaches the engine and the keyboard works again (Escape opens the pause menu)
+- the game closed normally at 75 s
+
+Window messages (activate, focus, size, close) are logged as `window:` lines (`avp2m_winlog`).

@@ -25,7 +25,7 @@ Client-side only, so no effect on multiplayer.
 - [x] Logging proxy renderer (`src/trace/`, `avp2m_trace.ren`) for both games
 - [x] Collect trace logs from AVP2 and Primal Hunt; confirm slots 2, 3, 5, 6, 33 ([runtime-findings.md](runtime-findings.md))
 - [ ] Decide how to serve `GetHook("LPDIRECTDRAW")` / `GetHook("BACKBUFFER")` (find the feature that uses them)
-- [ ] Survive repeated Term/unload/reload on focus loss; make alt-tab painless
+- [x] Survive focus loss / alt-tab in fullscreen: the engine's deactivate handling (renderer Term, then exit) is skipped for our borderless fullscreen (`avp2m_keepalive`); make alt-tab painless
 - [ ] Own window placement in windowed mode (stock engine puts the window mostly off-screen on wide displays)
 - [x] Reverse `GetSupportedModes` / `FreeModeList` and how the engine enumerates `*.ren`
 - [x] **Milestone 1:** Direct3D 11 renderer drawing all 2D (menus, HUD, fonts, fades), with vsync and correct window placement (`src/renderer/d3d11`)
