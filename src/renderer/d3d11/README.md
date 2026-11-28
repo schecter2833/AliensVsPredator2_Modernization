@@ -65,6 +65,10 @@ Console variables:
 | `avp2m_untextured` | 0 | 1 draws level surfaces that have no texture at all as plain white (diagnostics). Read at level load. |
 | `avp2m_skypass` | 1 | 0 skips the sky pass (diagnostics). Read per frame. |
 | `avp2m_wmvis` | 1 | Draws world-model BSPs (doors, volumes) only while a visible object uses them; 0 draws all of them (diagnostics). Read live. |
+| `avp2m_worldtrans` | 1 | Draws transparent-flagged level surfaces (surface flag 0x08: grates, glass, mist and grime overlays) alpha-blended after the solid world; 0 draws them solid with an alpha cut-off (old behaviour). Read at level load. |
+| `avp2m_shadowlm` | 2 | Shadow-mask light animations: 0 off, 1 colour x mask, 2 colour x mask x falloff x N.L. Read at level load. |
+| `avp2m_lightanims` | 1 | 0 stops relighting animated lightmaps (diagnostics). Read live. |
+| `avp2m_hidemask` / `avp2m_hidematch` | 0 | Diagnostics: hide level surfaces whose flags & mask == match (decimal values). Read at level load. |
 | `avp2m_shotdir` | avp2m_shots | Folder name (no path) for `avp2m_shotevery` screenshots. |
 | `avp2m_lmdump` | 0 | 1 writes lightmap atlas page 0 to `avp2m_lmpage0.bmp` at level load (diagnostics). |
 | `avp2m_lmdebug` | 0 | Debug views: 1 light only, 2 vertex light, 3 lightmaps, 4 lightmapped (red) vs gouraud (green). Read live. |

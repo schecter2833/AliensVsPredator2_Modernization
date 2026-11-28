@@ -85,7 +85,9 @@ static uint32_t g_w = 640, g_h = 480;          /* game render resolution */
  * horizontal FOV (Hor+); everything 2D stays 4:3 in the middle, g_xoff pixels from the left. */
 static uint32_t g_tw = 640, g_xoff = 0;
 static int g_widescreen = 1;
-static int g_wm_vis = 1;   /* cvar avp2m_wmvis: 0 draws every world model BSP (old behaviour) */
+static int g_wm_vis = 1;
+static int g_world_trans = 1;   /* cvar avp2m_worldtrans (read at level load): blend SURF_TRANSPARENT surfaces */
+static int g_light_anims = 1;   /* cvar avp2m_wmvis: 0 draws every world model BSP (old behaviour) */
 static uint32_t g_last_clear;   /* last screen clear colour (RGB), diagnostics */
 /* HUD to the screen edges (cvar avp2m_hudedges, default 1). In a widescreen frame with a full-screen
  * scene, 2D blits after the scene are collected, grouped into elements (runs of glyphs from one surface
@@ -163,7 +165,7 @@ typedef struct RTexture {
 } RTexture;
 static RTexture *g_textures;
 
-typedef struct DrawBatch { RTexture *tex; int lmpage; int bsp; UINT first, count; } DrawBatch;
+typedef struct DrawBatch { RTexture *tex; int lmpage; int bsp; UINT first, count; int trans; } DrawBatch;
 
 /* Lightmap atlas pages (built per world at load). */
 #define LM_PAGE 2048
@@ -206,7 +208,7 @@ static int g_sun_on;
 static float g_model_sat = 2.0f;        /* model color multiplier (stock: 2x); cvar avp2m_modelsat x100 */
 static int g_lmdebug;                /* cvar avp2m_lmdebug: 1 light only, 2 vertex colour only */
 static ID3D11VertexShader *g_vs3d;
-static ID3D11PixelShader  *g_ps3d, *g_ps_spr, *g_ps_mdl;
+static ID3D11PixelShader  *g_ps3d, *g_ps_spr, *g_ps_mdl, *g_ps_wt;
 static ID3D11DepthStencilState *g_ds_test;      /* depth test, no depth write */
 static ID3D11Buffer *g_cbw;                     /* b1: object-to-world rows (3 x float4) */
 #define MAX_SPRITES 16384             /* sprites plus particles */
@@ -274,6 +276,11 @@ static const char k_hlsl3d[] =
     "  if (lmscale.y > 1.5) return float4(i.c.rgb, 1);\n"
     "  if (lmscale.y > 0.5) return float4(saturate(l), 1);\n"
     "  float3 o = c.rgb * l; return float4(lmscale.z > 0.5 ? o : saturate(o), 1); }\n"
+    "float4 ps_wt(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.004);\n"
+    "  float3 lmc = lm.Sample(sl, i.luv).rgb * lmscale.x * i.c.a;\n"
+    "  float3 l = (i.c.a > 0.5 ? lmc : i.c.rgb) + dyn(i.wp);\n"
+    "  if (sunc.w > 0.5 && i.c.a < 0.5) l += sunc.rgb * saturate(dot(normalize(cross(ddx(i.wp), ddy(i.wp))), sund.xyz));\n"
+    "  float3 o = c.rgb * l; return float4(lmscale.z > 0.5 ? o : saturate(o), c.a); }\n"
     "float4 ps_spr(VO i) : SV_Target { return t.Sample(s, i.uv) * i.c; }\n"
     "float4 ps_mdl(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); float3 o = c.rgb * i.c.rgb;\n"
     "  return float4(lmscale.z > 0.5 ? o : saturate(o), c.a * i.c.a); }\n";
@@ -342,6 +349,13 @@ static int create_shaders(void)
                 ID3D10Blob_Release(sb);
             } else {
                 rlog("sprite shader compile failed: %s", err ? (char *)ID3D10Blob_GetBufferPointer(err) : "?");
+            }
+            sb = NULL;
+            if (SUCCEEDED(compile(k_hlsl3d, sizeof(k_hlsl3d) - 1, "avp2m3d", NULL, NULL, "ps_wt", "ps_4_0", 0, 0, &sb, &err))) {
+                ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(sb), ID3D10Blob_GetBufferSize(sb), NULL, &g_ps_wt);
+                ID3D10Blob_Release(sb);
+            } else {
+                rlog("translucent world shader compile failed: %s", err ? (char *)ID3D10Blob_GetBufferPointer(err) : "?");
             }
             sb = NULL;
             if (SUCCEEDED(compile(k_hlsl3d, sizeof(k_hlsl3d) - 1, "avp2m3d", NULL, NULL, "ps_mdl", "ps_4_0", 0, 0, &sb, &err))) {
@@ -658,6 +672,7 @@ static void release_device(void)
     SAFE_RELEASE(g_ps3d, ID3D11PixelShader);
     SAFE_RELEASE(g_ps_spr, ID3D11PixelShader);
     SAFE_RELEASE(g_ps_mdl, ID3D11PixelShader);
+    SAFE_RELEASE(g_ps_wt, ID3D11PixelShader);
     SAFE_RELEASE(g_vs_fs, ID3D11VertexShader);
     SAFE_RELEASE(g_ps_tonemap, ID3D11PixelShader);
     SAFE_RELEASE(g_cb_tm, ID3D11Buffer);
@@ -1153,6 +1168,82 @@ static const uint8_t *lm_entry(const uint8_t *anim, int frame, uint32_t entry)
     return fr + entry * 0x18;
 }
 
+
+
+/* Shadow-mask entries: bytes are run lengths of alternating states over the w*h texels
+ * (e.g. 15x15 = 30 bytes summing to 225). Output 255 for lit texels, 0 for shadowed.
+ * avp2m_shadowfirst picks the state of the first run (default 1 = lit). */
+static int g_shadow_first = 1;
+static int lm_decode_mask(const uint8_t *src, uint32_t size, uint32_t *dst, uint32_t count)
+{
+    uint32_t outn = 0, i, k;
+    int lit = g_shadow_first;
+    if (!src || !size || !readable(src, size)) return 0;
+    for (i = 0; i < size && outn < count; i++) {
+        uint32_t run = src[i];
+        for (k = 0; k < run && outn < count; k++) dst[outn++] = lit ? 255u : 0u;
+        lit = !lit;
+    }
+    while (outn < count) dst[outn++] = lit ? 255u : 0u;   /* tail, if the stream stops early */
+    return 1;
+}
+
+/* Shadow-mask light animations (anim +0x20 != 0): the frame entry is a per-texel mask; the light is a
+ * point light at anim +0x44 (xyz), colour +0x50 (0-255 floats), radius +0x5C. Turns the decoded mask
+ * in m into colour texels. avp2m_shadowlm 1: colour x mask (mask taken to include falloff);
+ * 2: colour x mask x (1 - d/r) x N.L. */
+static int g_shadow_lm = 2;
+static void shadow_light(const uint8_t *world, const uint8_t *poly, const uint8_t *anim, uint32_t w, uint32_t h,
+                         float inten, uint32_t *m)
+{
+    const float *L = (const float *)(anim + 0x44), *col = (const float *)(anim + 0x50);
+    float rad = *(const float *)(anim + 0x5C), grid = 16.0f, P[3], Q[3], N[3], O[3];
+    const float *plane = (const float *)RDPTR(poly, 0x28);
+    uint32_t axis = ((uint32_t)*(const uint16_t *)(poly + 0x14) >> 11) & 7, x, y;
+    static int slog;
+    if (readable(world, 0xFC)) grid = *(const float *)(world + 0xF8);
+    if (!(grid > 0.01f && grid < 4096.0f)) grid = 16.0f;
+    if (axis > 5 || !readable(plane, 12)) axis = 0;
+    memcpy(N, plane, sizeof N);
+    cross3(k_lm_ref[axis], N, P);
+    cross3(N, P, Q);
+    memcpy(O, poly + 0x38, sizeof O);
+    if (inten > 1.0f) inten = 1.0f;
+    if (slog < 6) {
+        uint32_t i, a0 = 0xFFFFFFFFu, a1 = 0;
+        for (i = 0; i < w * h; i++) { if (m[i] < a0) a0 = m[i]; if (m[i] > a1) a1 = m[i]; }
+        rlog("shadow mask raw: min %08lx max %08lx first %08lx", (unsigned long)a0, (unsigned long)a1, (unsigned long)m[0]);
+    }
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+        uint32_t i = y * w + x, mk = m[i] & 0xFF, o = 0;
+        float f = (float)mk / 255.0f * inten;
+        int k;
+        if (g_shadow_lm == 2) {
+            float p[3], d[3], dist, att, ndl;
+            for (k = 0; k < 3; k++) { p[k] = O[k] + grid * ((float)x * P[k] + (float)y * Q[k]); d[k] = L[k] - p[k]; }
+            dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) + 1e-4f;
+            att = rad > 0 ? 1.0f - dist / rad : 0;
+            ndl = (d[0] * N[0] + d[1] * N[1] + d[2] * N[2]) / dist;
+            f *= (att > 0 ? att : 0) * (ndl > 0 ? ndl : 0);
+        }
+        for (k = 0; k < 3; k++) {
+            float c = col[k] * f;
+            o |= (uint32_t)(c < 0 ? 0 : c > 255 ? 255 : c) << (16 - 8 * k);
+        }
+        m[i] = o;
+    }
+    if (slog < 6) {
+        uint32_t mn = 255, mx = 0, i;
+        char nm[24];
+        memcpy(nm, anim, 23); nm[23] = 0;
+        slog++;
+        for (i = 0; i < w * h; i++) { uint32_t v = m[i] & 0xFF; if (v < mn) mn = v; if (v > mx) mx = v; }
+        rlog("shadow light %s: pos %d,%d,%d colour %d,%d,%d radius %d intensity x100 %d, %lux%lu texels, out blue %lu..%lu",
+             nm, (int)L[0], (int)L[1], (int)L[2], (int)col[0], (int)col[1], (int)col[2], (int)rad,
+             (int)(inten * 100), (unsigned long)w, (unsigned long)h, (unsigned long)mn, (unsigned long)mx);
+    }
+}
+
 /* Gather the poly's lightmap into out (w*h 0x00RRGGBB). Returns 1 if lit. */
 static int lm_gather(const uint8_t *world, const uint8_t *poly, uint32_t w, uint32_t h, uint32_t *out)
 {
@@ -1176,7 +1267,13 @@ static int lm_gather(const uint8_t *world, const uint8_t *poly, uint32_t w, uint
         blend = (int)RD32(anim, 0x3C);
         inten = *(const float *)(anim + 0x40);
         if (fa == -1 || !(inten >= 0.02f)) continue;
-        if (RD32(anim, 0x20) != 0) continue;           /* shadow-mask light: TODO */
+        if (RD32(anim, 0x20) != 0) {   /* shadow-mask light: frames hold a mask, light from anim +0x44.. */
+            if (!g_shadow_lm) continue;
+            ea = lm_entry(anim, fa, ei);
+            if (!ea || !lm_decode_mask(RDPTR(ea, 0), *(const uint16_t *)(ea + 4), a, count)) continue;
+            shadow_light(world, poly, anim, w, h, inten, a);
+            goto accumulate;
+        }
         if (ei >= *(const uint16_t *)(anim + 0x30)) continue;
         if (fa == fb || blend < 1) {
             ea = lm_entry(anim, fa, ei);
@@ -1199,6 +1296,7 @@ static int lm_gather(const uint8_t *world, const uint8_t *poly, uint32_t w, uint
                 a[i] = o;
             }
         }
+    accumulate:
         if (!got) {
             memcpy(out, a, count * 4);
         } else {
@@ -1370,13 +1468,14 @@ static void lm_release(RenderContext *rc)
     rc->nlmpages = 0;
 }
 
-typedef struct BuildTri { int bsp; RTexture *tex; int lmpage; WVertex v[3]; uint32_t col[3]; int dyn; uint8_t corner[3]; } BuildTri;
+typedef struct BuildTri { int bsp; RTexture *tex; int lmpage; WVertex v[3]; uint32_t col[3]; int dyn; uint8_t corner[3]; uint8_t trans; } BuildTri;
 
 static int cmp_tri(const void *a, const void *b)
 {
     const BuildTri *p = (const BuildTri *)a, *q = (const BuildTri *)b;
     uintptr_t x = (uintptr_t)p->tex, y = (uintptr_t)q->tex;
     if (p->bsp != q->bsp) return p->bsp - q->bsp;
+    if (p->trans != q->trans) return (int)p->trans - (int)q->trans;
     if (x != y) return x < y ? -1 : 1;
     return (p->lmpage > q->lmpage) - (p->lmpage < q->lmpage);
 }
@@ -1384,6 +1483,7 @@ static int cmp_tri(const void *a, const void *b)
 /* Surface flags (LithTech; tentative names). */
 #define SURF_INVISIBLE 0x04
 #define SURF_SKY       0x10
+#define SURF_TRANSPARENT 0x08   /* alpha-blended in a pass after the solid world (grates, glass, grime overlays) */
 #define SURF_LIGHTMAP  0x80
 
 /* 1 if the poly references a baked light animation other than LightAnim_BASE
@@ -1423,6 +1523,9 @@ static void build_world(RenderContext *rc)
     const uint8_t *list;
     uint32_t nbsp, b, total_polys = 0, skipped = 0, hidden = 0, untextured = 0;
     int draw_untextured = cvar_int("avp2m_untextured", 0);   /* 1: draw texture-less surfaces white */
+    g_shadow_lm = cvar_int("avp2m_shadowlm", 2);
+    g_world_trans = cvar_int("avp2m_worldtrans", 1);
+    g_shadow_first = cvar_int("avp2m_shadowfirst", 1);
     uint32_t fl[32], flc[32], nfl = 0;
     RTexture *flt[32][4];
     uint32_t nflt[32];
@@ -1600,6 +1703,7 @@ static void build_world(RenderContext *rc)
                 tris[n].bsp = (int)b;
                 tris[n].lmpage = lmpage;
                 tris[n].dyn = dyn;
+                tris[n].trans = (sflags & SURF_TRANSPARENT) && g_world_trans ? 1 : 0;
                 tris[n].corner[0] = 0; tris[n].corner[1] = (uint8_t)k; tris[n].corner[2] = (uint8_t)(k + 1);
                 tris[n].col[0] = lmpage >= 0 ? 0xFF000000u : have_vc ? vcols[0] : 0x00808080u;
                 tris[n].col[1] = lmpage >= 0 ? 0xFF000000u : have_vc ? vcols[k] : 0x00808080u;
@@ -1654,8 +1758,10 @@ static void build_world(RenderContext *rc)
                 }
                 if (!rc->nbatches || rc->batches[rc->nbatches - 1].tex != tris[i].tex ||
                     rc->batches[rc->nbatches - 1].lmpage != tris[i].lmpage ||
-                    rc->batches[rc->nbatches - 1].bsp != tris[i].bsp) {
+                    rc->batches[rc->nbatches - 1].bsp != tris[i].bsp ||
+                    rc->batches[rc->nbatches - 1].trans != (int)tris[i].trans) {
                     rc->batches[rc->nbatches].bsp = tris[i].bsp;
+                    rc->batches[rc->nbatches].trans = tris[i].trans;
                     rc->batches[rc->nbatches].tex = tris[i].tex;
                     rc->batches[rc->nbatches].lmpage = tris[i].lmpage;
                     rc->batches[rc->nbatches].first = (UINT)(i * 3);
@@ -2971,6 +3077,7 @@ static void update_light_anims(RenderContext *rc)
     static uint32_t lmpix[LM_MAX_TEXELS];
     static int ulog;
     if ((!rc->ndlm && !rc->ndgv) || !readable(world, 0x10)) return;
+    if (!g_light_anims) return;   /* cvar avp2m_lightanims 0: keep the lightmaps as loaded (diagnostics) */
     anims = RDPTR(world, 0x08);
     na = RD32(world, 0x0C);
     if (!na || na > 4096 || !readable(anims, (UINT_PTR)na * 0x60)) return;
@@ -3095,6 +3202,7 @@ static void render_world(const uint8_t *sd)
             g_world_sun = cvar_int("avp2m_worldsun", 1);
             g_skin_normalize = cvar_int("avp2m_skinnorm", 1);
             g_wm_vis = cvar_int("avp2m_wmvis", 1);
+            g_light_anims = cvar_int("avp2m_lightanims", 1);
             if (!(g_particle_scale > 0.01f && g_particle_scale < 100.0f)) g_particle_scale = 1.0f;
             g_model_sat = (float)cvar_int("avp2m_modelsat", 200) / 100.0f;
             if (!(g_model_sat > 0.05f && g_model_sat < 8.0f)) g_model_sat = 2.0f;
@@ -3209,9 +3317,18 @@ static void render_world(const uint8_t *sd)
             write_camera(pos, rot, xfov, yfov, nearz, farz, hdr_on, r, u, f);
         }
         if (pass == 1) write_dlights(pos, 1);
+       int tpass;
+       for (tpass = 0; tpass < 2; tpass++) {
+        if (tpass == 1) {   /* translucent world surfaces: blended, depth-tested, no depth write */
+            if (!g_ps_wt) break;
+            ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_wt, NULL, 0);
+            ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_ALPHA], bf, 0xFFFFFFFFu);
+            ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_test, 0);
+        }
         for (bi = 0; bi < rc->nbatches; bi++) {
             ID3D11ShaderResourceView *srv[2];
             int lp = rc->batches[bi].lmpage;
+            if (rc->batches[bi].trans != tpass) continue;
             int bb = rc->batches[bi].bsp;
             const float *xf = (bb >= 0 && (uint32_t)bb < rc->nbsps) ? rc->bsp_xf[bb] : NULL;
             int is_sky = (bb >= 0 && (uint32_t)bb < rc->nbsps) && rc->sky[bb];
@@ -3224,6 +3341,12 @@ static void render_world(const uint8_t *sd)
             ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 2, srv);
             ID3D11DeviceContext_Draw(g_ctx, rc->batches[bi].count, rc->batches[bi].first);
         }
+        if (tpass == 1) {
+            ID3D11DeviceContext_PSSetShader(g_ctx, g_ps3d, NULL, 0);
+            ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
+            ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_on, 0);
+        }
+       }
         cur_xf = NULL;
         set_world_rows(NULL);
       }

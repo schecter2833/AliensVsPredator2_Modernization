@@ -161,3 +161,17 @@ A screenshot sweep over all Primal Hunt levels (`+runworld`, `avp2m_shotevery`, 
   - **Fix:** world-model BSPs are now drawn only while a visible object (the engine's visible list) or the sky list uses them, and `VisBSP` is never drawn (`avp2m_wmvis 0` restores the old behaviour).
   - **Result:** this also cleared large blue/white blobs in `exp2s2`, whose gameplay view now matches the stock renderer.
 - **Levels that end early:** `exa3s3` ends after about 2 seconds and the campaign finales return to the menu. This is expected when a level is started on its own.
+
+## Base AVP2 sweep: blotchy white patches (transparent surfaces)
+
+A screenshot sweep of all 43 base AVP2 campaign levels (`Worlds\SinglePlayer\m*`, `p*`, `a*`) showed white, blotchy patches on floors and walls in several marine levels (`m1s2`..`m1s4`, `m3s3`, `m3s4`). The stock renderer at the same spot in `m1s3` has none.
+- **Hiding by surface flag:** the `avp2m_hidemask`/`avp2m_hidematch` switches hide level surfaces by their flags. Hiding every surface with flag `0x08` removed the patches, along with the chain-link ceiling grates.
+- **Cause:** these surfaces are drawn with partial alpha (mist and grime overlays, grates, glass). We drew them solid, with an alpha cut-off at 0.5.
+- **Fix:** they now get their own pass after the solid world, alpha-blended, depth-tested, and without depth writes.
+
+Two side findings from the same investigation:
+- **Shadow-mask light animations** (anim `+0x20` = 1, for example `newcl01__LA`): their frame entries are not 32-bit RLE colour. They are byte run lengths of alternating lit/shadowed states (a 15x15 lightmap is 30 bytes summing to 225). The light's position, colour and radius are at anim `+0x44`/`+0x50`/`+0x5C`. They are now decoded and added as colour x mask x (1 - d/r) x N.L. In `m1s3` these lights are small and far from the start, so they don't affect the view above.
+- **The engine saves console variables to `autoexec.cfg` on exit, including ones set on the command line.**
+  - Starting a test with `+RenderDll stock_d3d.ren` left the next runs on the stock renderer.
+  - An `avp2m_lmdebug` debug value also stuck.
+  - Test scripts should pass `+RenderDll avp2m_d3d11.ren` explicitly, and the config should be checked after debug runs.
