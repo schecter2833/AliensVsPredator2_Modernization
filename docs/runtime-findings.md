@@ -150,3 +150,14 @@ In `exp1s1` the sky looked solid white. These tests ruled things out:
 - the 15 sky world models are all textured
 
 A vertex-colour debug view showed the sky geometry drawn normally. The white came from 310 level surfaces with no texture at all (texture handle 0, surface flags `0x01000160`). These are large blocker brushes that our renderer drew as plain white, in front of the sky and the distant rock arches. They are now skipped, and the green sky and the arches show. The other levels tested have 0-5 such surfaces. Compared with the stock renderer at the same spot: same green sky and arches.
+
+## Level sweep: world models that should stay hidden
+
+A screenshot sweep over all Primal Hunt levels (`+runworld`, `avp2m_shotevery`, `avp2m_quitafter`, 17 levels) found three problems:
+- **HUD-to-edges in menus:** the HUD pass also moved menu text once a level ended and the game returned to a menu, because the menu draws its own full-screen scene. It now only runs over level scenes (draw mode 1).
+- **"OCCLUDER" walls in `exh3s2`:** green "OCCLUDER" surfaces filled the view, and the night sky showed as flat green.
+  - **Where they come from:** the per-BSP names show they are the brushes of `Water0`..`Water50` volumes. The same kind of world model is used for `AIVolume*` and other volumes.
+  - **Info flags:** `WorldBsp +0x48` holds the world-info flags: `0x14` for the main level (PhysicsBSP), `0x08` for terrain (`MAXTerrain`), `0x20` for `VisBSP`, and `0x02` for world models. The name string is at `+0x04`.
+  - **Fix:** world-model BSPs are now drawn only while a visible object (the engine's visible list) or the sky list uses them, and `VisBSP` is never drawn (`avp2m_wmvis 0` restores the old behaviour).
+  - **Result:** this also cleared large blue/white blobs in `exp2s2`, whose gameplay view now matches the stock renderer.
+- **Levels that end early:** `exa3s3` ends after about 2 seconds and the campaign finales return to the menu. This is expected when a level is started on its own.

@@ -85,6 +85,7 @@ static uint32_t g_w = 640, g_h = 480;          /* game render resolution */
  * horizontal FOV (Hor+); everything 2D stays 4:3 in the middle, g_xoff pixels from the left. */
 static uint32_t g_tw = 640, g_xoff = 0;
 static int g_widescreen = 1;
+static int g_wm_vis = 1;   /* cvar avp2m_wmvis: 0 draws every world model BSP (old behaviour) */
 static uint32_t g_last_clear;   /* last screen clear colour (RGB), diagnostics */
 /* HUD to the screen edges (cvar avp2m_hudedges, default 1). In a widescreen frame with a full-screen
  * scene, 2D blits after the scene are collected, grouped into elements (runs of glyphs from one surface
@@ -157,6 +158,7 @@ typedef struct RTexture {
     uint32_t w, h;                   /* uploaded size (top mip the engine gave us) */
     uint32_t bw, bh;                 /* DTX base size; larger when detail settings drop top mips */
     void *shared;                    /* engine SharedTexture */
+    uint32_t mean;                   /* average colour 0xRRGGBB of the smallest uploaded mip (diagnostics) */
     struct RTexture *next;
 } RTexture;
 static RTexture *g_textures;
@@ -182,6 +184,8 @@ typedef struct RenderContext {
     uint32_t nbsps;
     const float **bsp_xf;            /* per frame: world-model transform (engine 4x4) or NULL */
     uint8_t *sky;                    /* per frame: 1 = BSP belongs to the sky */
+    uint8_t *wm;                     /* 1 = BSP is a world model (info flag 2): drawn only while an object shows it */
+    uint8_t *wmvis;                  /* per frame: 1 = a visible object (or the sky list) uses this world model */
     uint32_t *vcol;                  /* CPU copy, for light animation updates */
     int built;
     /* animated light (flicker anims): polygons that reference a light animation
@@ -1016,6 +1020,28 @@ static RTexture *create_texture(void *shared)
     }
     rt->w = w;
     rt->h = h;
+    {   /* average colour of the smallest uploaded mip (diagnostics: identify textures in logs) */
+        const uint8_t *m = td + 0xCC + (i - 1) * 0x18, *d = (const uint8_t *)init[i - 1].pSysMem;
+        uint32_t mw = RD32(m, 0), mh = RD32(m, 4), x, y, n = 0;
+        uint64_t r = 0, g = 0, b = 0;
+        if (fmt == 3) {
+            for (y = 0; y < mh; y++) for (x = 0; x < mw; x++) {
+                const uint8_t *px = d + y * init[i - 1].SysMemPitch + x * 4;
+                b += px[0]; g += px[1]; r += px[2]; n++;
+            }
+        } else {
+            uint32_t bw = (mw + 3) / 4, bh = (mh + 3) / 4, bs = fmt == 4 ? 8 : 16, off = fmt == 4 ? 0 : 8;
+            for (y = 0; y < bh; y++) for (x = 0; x < bw; x++) {
+                const uint8_t *blk = d + y * init[i - 1].SysMemPitch + x * bs + off;
+                uint32_t c0 = blk[0] | blk[1] << 8, c1 = blk[2] | blk[3] << 8;
+                r += ((c0 >> 11) * 255 / 31 + (c1 >> 11) * 255 / 31) / 2;
+                g += (((c0 >> 5) & 63) * 255 / 63 + ((c1 >> 5) & 63) * 255 / 63) / 2;
+                b += ((c0 & 31) * 255 / 31 + (c1 & 31) * 255 / 31) / 2;
+                n++;
+            }
+        }
+        if (n) rt->mean = (uint32_t)(r / n) << 16 | (uint32_t)(g / n) << 8 | (uint32_t)(b / n);
+    }
     {   /* DTX header at TextureData +0x08: base width/height (u16) at +0x10/+0x12 */
         uint32_t bw = *(const uint16_t *)(td + 0x10), bh = *(const uint16_t *)(td + 0x12);
         static int blog;
@@ -1397,6 +1423,10 @@ static void build_world(RenderContext *rc)
     const uint8_t *list;
     uint32_t nbsp, b, total_polys = 0, skipped = 0, hidden = 0, untextured = 0;
     int draw_untextured = cvar_int("avp2m_untextured", 0);   /* 1: draw texture-less surfaces white */
+    uint32_t fl[32], flc[32], nfl = 0;
+    RTexture *flt[32][4];
+    uint32_t nflt[32];
+    int hide_mask = cvar_int("avp2m_hidemask", 0), hide_match = cvar_int("avp2m_hidematch", 0);
     BuildTri *tris = NULL;
     size_t cap = 0, n = 0, i;
     WVertex *verts;
@@ -1433,7 +1463,9 @@ static void build_world(RenderContext *rc)
     rc->bsps = (const uint8_t **)calloc(nbsp ? nbsp : 1, sizeof *rc->bsps);
     rc->bsp_xf = (const float **)calloc(nbsp ? nbsp : 1, sizeof *rc->bsp_xf);
     rc->sky = (uint8_t *)calloc(nbsp ? nbsp : 1, 1);
-    rc->nbsps = (rc->bsps && rc->bsp_xf && rc->sky) ? nbsp : 0;
+    rc->wm = (uint8_t *)calloc(nbsp ? nbsp : 1, 1);
+    rc->wmvis = (uint8_t *)calloc(nbsp ? nbsp : 1, 1);
+    rc->nbsps = (rc->bsps && rc->bsp_xf && rc->sky && rc->wm && rc->wmvis) ? nbsp : 0;
     for (b = 0; b < nbsp; b++) {
         const uint8_t *entry = RDPTR(list, b * 4), *bsp, *polies;
         uint32_t np, pi;
@@ -1441,6 +1473,20 @@ static void build_world(RenderContext *rc)
         bsp = RDPTR(entry, 4);
         if (!readable(bsp, 0xA8)) continue;
         if (rc->nbsps) rc->bsps[b] = bsp;
+        /* WorldBsp +0x48 info flags: 0x14 main world (PhysicsBSP), 0x08 terrain, 0x20 VisBSP (visibility
+           only, not drawn), 0x02 world model (doors, water and AI volumes, sky pieces...) */
+        if (rc->nbsps) rc->wm[b] = (RD32(bsp, 0x48) & 0x20) ? 2 : (RD32(bsp, 0x48) & 0x02) ? 1 : 0;
+        {   /* diagnostics: BSP names and info words */
+            static int nbl;
+            if (nbl < 140 && !(RD32(bsp, 0x48) & 0x02)) {   /* the level's own BSPs, not world models */
+                char nm[33]; int q2;
+                nbl++;
+                for (q2 = 0; q2 < 32 && bsp[4 + q2] >= 32 && bsp[4 + q2] < 127; q2++) nm[q2] = (char)bsp[4 + q2];
+                nm[q2] = 0;
+                rlog("  bsp %lu '%s' +48 %08lx +4c %08lx +50 %08lx polys %lu", (unsigned long)b, nm, (unsigned long)RD32(bsp, 0x48),
+                     (unsigned long)RD32(bsp, 0x4C), (unsigned long)RD32(bsp, 0x50), (unsigned long)RD32(bsp, 0xA4));
+            }
+        }
         polies = RDPTR(bsp, 0xA0);
         np = RD32(bsp, 0xA4);
         if (np > 2000000 || !readable(polies, np * 4)) { skipped++; continue; }
@@ -1461,7 +1507,19 @@ static void build_world(RenderContext *rc)
             if (nv < 3 || nv > 64 || !readable(vlist, nv * 0x18) || !readable(plane, 12) ||
                 !readable(surface, 0x34)) { skipped++; continue; }
             sflags = RD32(surface, 0x30);
+            {   /* diagnostics: distinct surface flag values in this world */
+                uint32_t q;
+                for (q = 0; q < nfl && fl[q] != sflags; q++) ;
+                if (q < nfl) flc[q]++; else if (nfl < 32) { fl[nfl] = sflags; flc[nfl] = 1; nflt[nfl++] = 0; q = nfl - 1; } else q = 99;
+                if (q < 32) {
+                    RTexture *t0 = get_texture((void *)(uintptr_t)RD32(surface, 0x2C));
+                    uint32_t z;
+                    for (z = 0; z < nflt[q] && flt[q][z] != t0; z++) ;
+                    if (z == nflt[q] && z < 4 && t0) flt[q][nflt[q]++] = t0;
+                }
+            }
             if (sflags & (SURF_INVISIBLE | SURF_SKY)) { hidden++; continue; }
+            if (hide_mask && (sflags & (uint32_t)hide_mask) == (uint32_t)hide_match) { hidden++; continue; }   /* diagnostics */
             tex = get_texture((void *)(uintptr_t)RD32(surface, 0x2C));
             if (tex) { iw = 1.0f / (float)tex->w; ih = 1.0f / (float)tex->h; }
             else {
@@ -1661,6 +1719,16 @@ static void build_world(RenderContext *rc)
              "(%lu hidden, %lu untextured, %lu skipped)", (unsigned long)nbsp, (unsigned long)total_polys,
              (unsigned long)n, (unsigned long)rc->nbatches, (unsigned long)ntex,
              (unsigned long)hidden, (unsigned long)untextured, (unsigned long)skipped);
+    {
+        uint32_t q;
+        for (q = 0; q < nfl; q++) {
+            char tb[160]; int tl = 0; uint32_t z;
+            tb[0] = 0;
+            for (z = 0; z < nflt[q]; z++)
+                tl += snprintf(tb + tl, sizeof tb - tl, " %lux%lu#%06lx", (unsigned long)flt[q][z]->w, (unsigned long)flt[q][z]->h, (unsigned long)flt[q][z]->mean);
+            rlog("  surface flags %08lx: %lu polygons, textures%s", (unsigned long)fl[q], (unsigned long)flc[q], tb);
+        }
+    }
     }
 }
 
@@ -2715,6 +2783,7 @@ static void update_world_models(RenderContext *rc)
     uint32_t matched = 0, moved = 0;
     if (!rc->nbsps) return;
     memset(rc->bsp_xf, 0, rc->nbsps * sizeof *rc->bsp_xf);
+    memset(rc->wmvis, 0, rc->nbsps);
     for (i = 0; i < g_nvis_objs; i++) {
         const uint8_t *o = g_vis_objs[i], *bsp;
         const float *m;
@@ -2723,6 +2792,12 @@ static void update_world_models(RenderContext *rc)
         for (b = 0; b < rc->nbsps; b++) if (rc->bsps[b] == bsp) break;
         if (b == rc->nbsps) continue;
         matched++;
+        rc->wmvis[b] = 1;
+        {   /* diagnostics: which BSPs have a visible world-model object, with its flags */
+            static int nwl;
+            if (nwl < 60 && logged < 1) { nwl++; rlog("  wm obj %p bsp %lu flags %08lx flags2 %08lx", (const void *)o, (unsigned long)b,
+                                                       (unsigned long)RD32(o, OBJ_FLAGS), (unsigned long)RD32(o, OBJ_FLAGS + 4)); }
+        }
         m = (const float *)(o + WM_XF);
         if (m[0] != 1 || m[5] != 1 || m[10] != 1 || m[1] != 0 || m[2] != 0 || m[4] != 0 ||
             m[6] != 0 || m[8] != 0 || m[9] != 0 || m[3] != 0 || m[7] != 0 || m[11] != 0) {
@@ -3019,6 +3094,7 @@ static void render_world(const uint8_t *sd)
             g_dl_scale = (float)cvar_int("avp2m_dlscale", 100) / 100.0f;
             g_world_sun = cvar_int("avp2m_worldsun", 1);
             g_skin_normalize = cvar_int("avp2m_skinnorm", 1);
+            g_wm_vis = cvar_int("avp2m_wmvis", 1);
             if (!(g_particle_scale > 0.01f && g_particle_scale < 100.0f)) g_particle_scale = 1.0f;
             g_model_sat = (float)cvar_int("avp2m_modelsat", 200) / 100.0f;
             if (!(g_model_sat > 0.05f && g_model_sat < 8.0f)) g_model_sat = 2.0f;
@@ -3043,7 +3119,7 @@ static void render_world(const uint8_t *sd)
             vp.TopLeftX = 0;
             vp.Width = (float)g_tw;
             write_camera(pos, rot, xfov, yfov, nearz, farz, hdr_on, r, u, f);
-            g_hud_frame = g_hud_edges;
+            g_hud_frame = g_hud_edges && rc;   /* only over a level (draw mode 1); menus draw object-only scenes */
         } else {
             vp.TopLeftX += (float)g_xoff;   /* sub-rect scenes stay inside the 4:3 area */
         }
@@ -3140,6 +3216,8 @@ static void render_world(const uint8_t *sd)
             const float *xf = (bb >= 0 && (uint32_t)bb < rc->nbsps) ? rc->bsp_xf[bb] : NULL;
             int is_sky = (bb >= 0 && (uint32_t)bb < rc->nbsps) && rc->sky[bb];
             if (is_sky != (pass == 0)) continue;
+            if (bb >= 0 && (uint32_t)bb < rc->nbsps && !is_sky && g_wm_vis &&
+                (rc->wm[bb] == 2 || (rc->wm[bb] == 1 && !rc->wmvis[bb]))) continue;   /* hidden world model / VisBSP */
             if (xf != cur_xf) { set_world_rows(xf); cur_xf = xf; }
             srv[0] = rc->batches[bi].tex ? rc->batches[bi].tex->srv : g_white_srv;
             srv[1] = (lp >= 0 && lp < rc->nlmpages && rc->lmpages[lp].srv) ? rc->lmpages[lp].srv : g_white_srv;
@@ -3818,9 +3896,11 @@ static void present_frame(void)
         DWORD now = GetTickCount();
         if (now - lastread > 1000) { every = cvar_int("avp2m_shotevery", 0); lastread = now; if (!t0) t0 = now; }
         if (every > 0 && n < 20 && now - t0 >= (DWORD)every * 1000u) {
-            char path[64];
-            CreateDirectoryA("avp2m_shots", NULL);
-            sprintf(path, "avp2m_shots\\shot_%02d.bmp", n);
+            char path[96];
+            const char *dir = cvar_string("avp2m_shotdir");
+            if (!dir || !*dir || strlen(dir) > 40 || strpbrk(dir, ":\\/.")) dir = "avp2m_shots";   /* a plain folder name only */
+            CreateDirectoryA(dir, NULL);
+            sprintf(path, "%s\\shot_%02d.bmp", dir, n);
             if (save_texture_bmp(g_rt_tex, path)) rlog("screenshot %s (%lux%lu)", path, (unsigned long)g_tw, (unsigned long)g_h);
             n++;
             t0 = now;
@@ -4065,6 +4145,8 @@ static void __cdecl r_delete_context(void *ctx)
     free(rc->bsps);
     free(rc->bsp_xf);
     free(rc->sky);
+    free(rc->wm);
+    free(rc->wmvis);
     free(rc->batches);
     free(rc);
 }
