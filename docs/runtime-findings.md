@@ -181,3 +181,15 @@ Two side findings from the same investigation:
 - **Panels:** in-game training messages and the intro date/location box are built from several 2D pieces (end caps, borders, text). The edge pass used to move the side pieces to the screen edges and leave the middle in place. Now any piece that touches or overlaps a centred element stays centred too (repeated so chains of pieces follow).
 - **Text that changes every frame:** the date/location text surface is re-uploaded every frame as it types out. That used to force the queued HUD to draw mid-frame, so the box's pieces were grouped separately. Queued blits now hold a reference to their texture instead, so an upload no longer flushes the queue.
 - **Results:** checked with AVP2 `m1s1` and `p1s1`.
+
+## Second AVP2 sweep (after the transparency and HUD fixes)
+
+All 43 base levels were run again in three batches (Marine, Predator, Alien).
+- **Fixed:**
+  - The white blotches are gone.
+  - Water in `a7s2` now draws as a translucent green surface instead of flat cyan.
+  - HUD panels stay together.
+- **Open items:**
+  - Four level runs ended early with a normal `Term`, no crash log and no `avp2m_quitafter` line: `m1s1` (30 s), `p1s1` (34 s), `a1s2` (20 s), and `exa3s3` in the PH sweep. In the first sweep `m1s1`, `p1s1` and `a1s2` ran their full 70 s. Two of them coincided with the remote-control tool hiding windows, so the suspicion is that the game quits when it is minimised or loses focus in borderless fullscreen. To be reproduced on purpose.
+  - `m6s1` still shows a few white floor patches; not yet compared with the stock renderer.
+  - The `p1s1` "Time:" box can still split while it animates open.
