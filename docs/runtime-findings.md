@@ -175,3 +175,9 @@ Two side findings from the same investigation:
   - Starting a test with `+RenderDll stock_d3d.ren` left the next runs on the stock renderer.
   - An `avp2m_lmdebug` debug value also stuck.
   - Test scripts should pass `+RenderDll avp2m_d3d11.ren` explicitly, and the config should be checked after debug runs.
+
+## HUD-to-edges: panels stay together
+
+- **Panels:** in-game training messages and the intro date/location box are built from several 2D pieces (end caps, borders, text). The edge pass used to move the side pieces to the screen edges and leave the middle in place. Now any piece that touches or overlaps a centred element stays centred too (repeated so chains of pieces follow).
+- **Text that changes every frame:** the date/location text surface is re-uploaded every frame as it types out. That used to force the queued HUD to draw mid-frame, so the box's pieces were grouped separately. Queued blits now hold a reference to their texture instead, so an upload no longer flushes the queue.
+- **Results:** checked with AVP2 `m1s1` and `p1s1`.

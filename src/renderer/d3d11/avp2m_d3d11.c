@@ -822,7 +822,10 @@ static void begin_game_pass(void)
 /* Draw the collected HUD blits (see g_hud). Called before anything else draws to the game target. */
 static void flush_hud(void)
 {
-    int i, j, n = g_nhud;
+    /* elements: [first, end) runs of blits, their box and where they go (-1 left, 0 middle, 1 right, 2 full) */
+    static int es[MAX_HUD_QUADS], ee[MAX_HUD_QUADS], side[MAX_HUD_QUADS];
+    static float bx0[MAX_HUD_QUADS], by0[MAX_HUD_QUADS], bx1[MAX_HUD_QUADS], by1[MAX_HUD_QUADS];
+    int i, j, n = g_nhud, ne = 0, e, f, pass, changed;
     float lim_l, lim_r, off = (float)g_xoff;
     if (!n) return;
     g_nhud = 0;
@@ -831,27 +834,45 @@ static void flush_hud(void)
     lim_l = (float)g_w * 0.42f;
     lim_r = (float)g_w * 0.58f;
     for (i = 0; i < n; i = j) {
-        float l = g_hud[i].x0, r = g_hud[i].x1, dx, k;
+        float l = g_hud[i].x0, r = g_hud[i].x1, t = g_hud[i].y0, b = g_hud[i].y1;
         int full = g_hud[i].x0 <= 0.5f && g_hud[i].x1 >= (float)g_w - 0.5f;
         /* a run: same surface, same line, each blit starting near where the last one ended */
         for (j = i + 1; j < n && !full; j++) {
-            const HudQuad *a = &g_hud[j - 1], *b = &g_hud[j];
+            const HudQuad *a = &g_hud[j - 1], *q = &g_hud[j];
             float gw = a->x1 - a->x0;
-            if (b->srv != a->srv || b->y0 != a->y0 || b->y1 != a->y1) break;
-            if (b->x0 < a->x1 - 2.0f || b->x0 > a->x1 + (gw > 8.0f ? gw : 8.0f)) break;
-            if (b->x1 > r) r = b->x1;
+            if (q->srv != a->srv || q->y0 != a->y0 || q->y1 != a->y1) break;
+            if (q->x0 < a->x1 - 2.0f || q->x0 > a->x1 + (gw > 8.0f ? gw : 8.0f)) break;
+            if (q->x1 > r) r = q->x1;
         }
         if (full) j = i + 1;
-        dx = off;                                   /* default: stays in the middle */
-        if (!full && r <= lim_l) dx = 0;            /* left part of the 4:3 screen: to the left edge */
-        else if (!full && l >= lim_r) dx = 2 * off; /* right part: to the right edge */
-        for (k = (float)i; (int)k < j; k += 1.0f) {
-            const HudQuad *q = &g_hud[(int)k];
-            if (full) push_quad(q->srv, q->blend, 0, q->y0, (float)g_tw, q->y1, q->u0, q->v0, q->u1, q->v1, q->rgba);
+        es[ne] = i; ee[ne] = j; bx0[ne] = l; bx1[ne] = r; by0[ne] = t; by1[ne] = b;
+        side[ne] = full ? 2 : r <= lim_l ? -1 : l >= lim_r ? 1 : 0;
+        ne++;
+    }
+    /* Pieces of a centred panel (a message box's end caps, its border) stay with it: anything that
+       touches or overlaps a centred element is centred too. */
+    for (pass = 0, changed = 1; pass < 4 && changed; pass++) {
+        changed = 0;
+        for (e = 0; e < ne; e++) {
+            if (side[e] != -1 && side[e] != 1) continue;
+            for (f = 0; f < ne; f++) {
+                if (side[f] != 0) continue;
+                if (bx0[e] <= bx1[f] + 4 && bx1[e] >= bx0[f] - 4 && by0[e] <= by1[f] + 4 && by1[e] >= by0[f] - 4) {
+                    side[e] = 0; changed = 1; break;
+                }
+            }
+        }
+    }
+    for (e = 0; e < ne; e++) {
+        float dx = side[e] == -1 ? 0 : side[e] == 1 ? 2 * off : off;
+        for (i = es[e]; i < ee[e]; i++) {
+            const HudQuad *q = &g_hud[i];
+            if (side[e] == 2) push_quad(q->srv, q->blend, 0, q->y0, (float)g_tw, q->y1, q->u0, q->v0, q->u1, q->v1, q->rgba);
             else push_quad(q->srv, q->blend, q->x0 + dx, q->y0, q->x1 + dx, q->y1, q->u0, q->v0, q->u1, q->v1, q->rgba);
         }
     }
     flush_batch();
+    for (i = 0; i < n; i++) if (g_hud[i].srv) ID3D11ShaderResourceView_Release(g_hud[i].srv);
     begin_game_pass();
 }
 
@@ -867,7 +888,6 @@ static int upload_surface(Surface *s, uint32_t key)
     uint32_t x, y, keyrgb = key & 0x00FFFFFFu;
     int use_key = (key != COLORKEY_NONE);
 
-    flush_hud();   /* queued HUD blits may still use this surface's old texture */
     tmp = (uint32_t *)malloc((size_t)s->w * s->h * 4);
     if (!tmp) return 0;
     for (y = 0; y < s->h; y++) {
@@ -4217,6 +4237,7 @@ static void __cdecl r_blit_to_screen(BlitRequest *req)
     if (g_hud_frame && g_nhud < MAX_HUD_QUADS) {
         HudQuad *q = &g_hud[g_nhud++];
         q->srv = s->srv; q->blend = blend;
+        if (q->srv) ID3D11ShaderResourceView_AddRef(q->srv);   /* the surface may be re-uploaded before the HUD is drawn */
         q->x0 = (float)dr->left; q->y0 = (float)dr->top; q->x1 = (float)dr->right; q->y1 = (float)dr->bottom;
         q->u0 = u0; q->v0 = v0; q->u1 = u1; q->v1 = v1; q->rgba = rgba;
         return;
