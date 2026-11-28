@@ -7,7 +7,7 @@ A community project to modernize **Aliens versus Predator 2** (Monolith, 2001) a
 ### What you get today
 
 - **Widescreen (Hor+):** on a 16:9 or 21:9 monitor the 3D view fills the screen with a wider field of view. Menus stay 4:3, and the HUD moves out to the screen edges.
-- **Borderless fullscreen and windowed mode** at your desktop resolution, with smooth alt-tab.
+- **Borderless fullscreen and windowed mode** at your desktop resolution.
 - **Frame rate cap** (`avp2m_maxfps`) in addition to vsync.
 - **Fixes:**
   - The Primal Hunt Zeta Site crash (a bug in the game code, patched in memory).
