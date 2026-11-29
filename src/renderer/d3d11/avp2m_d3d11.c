@@ -3836,6 +3836,26 @@ static void render_world(const uint8_t *sd)
     vp.MinDepth = 0;
     vp.MaxDepth = 1;
     if (vp.Width <= 0 || vp.Height <= 0) { vp.TopLeftX = vp.TopLeftY = 0; vp.Width = (float)g_w; vp.Height = (float)g_h; }
+    {   /* Square pixels. At wide resolutions the game (with the master server patch) hands menu scenes a
+           vertical FOV that does not match the screen shape (3440x1440: 90 x 41.8 degrees, about 9% too
+           tall), which stretched the menu characters vertically. Derive the vertical scale from the
+           horizontal one and the viewport shape. avp2m_squarepx: 0 off, 1 menu scenes (default), 2 all. */
+        int sq = cvar_int("avp2m_squarepx", 1);
+        float want = (float)atan(tan(xfov * 0.5) * (double)vp.Height / (double)vp.Width) * 2.0f;
+        static int sqlog;
+        if (sq >= 2 || (sq == 1 && !rc)) {
+            if (fabsf(want - yfov) > 0.002f) {
+                if (sqlog++ < 6) rlog("scene %s: yfov %d mrad -> %d mrad for a %dx%d viewport (square pixels)",
+                                      rc ? "level" : "menu", (int)(yfov * 1000), (int)(want * 1000), (int)vp.Width, (int)vp.Height);
+                yfov = want;
+                write_camera(pos, rot, xfov, yfov, nearz, farz, hdr_on, r, u, f);
+            }
+        } else if (rc && fabsf(want - yfov) > 0.01f && sqlog < 6) {
+            sqlog++;
+            rlog("scene level: xfov %d yfov %d mrad, square pixels would be yfov %d (%dx%d)", (int)(xfov * 1000),
+                 (int)(yfov * 1000), (int)(want * 1000), (int)vp.Width, (int)vp.Height);
+        }
+    }
     if (g_tw != g_w) {
         if (vp.TopLeftX <= 0 && vp.TopLeftY <= 0 && vp.Width >= (float)g_w && vp.Height >= (float)g_h) {
             /* full-screen scene: fill the whole wide target, Hor+ (same vertical FOV, wider horizontal) */

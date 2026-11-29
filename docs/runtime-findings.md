@@ -294,3 +294,14 @@ Drawn double-sided, the inside copy lands on the same depth, wins as the later d
 The master-server-patched games handle widescreen themselves at native resolution: FOV and HUD layout. At the window's own size, the renderer's Hor+ and HUD-edge code does nothing (`g_tw == g_w`, `g_xoff == 0`). What the game doesn't do is scale its menus: they are a 640×480 page in the middle of any larger resolution (see the 1920×1440 stock screenshots).
 
 On frames with no level scene (draw mode 1), and at 960×720 and up, the renderer presents that centred page scaled to the window height. The cursor mapping uses the same transform (`g_disp_*`), so menu clicks land. This is `avp2m_menuzoom`.
+
+## Stretched menu characters at wide resolutions
+
+At 3440x1440 the game (with the AVP2 master server patch) renders the menu
+character scenes with xfov 90 degrees and yfov 0.730 rad (41.8 degrees). For a
+3440x1440 viewport, square pixels need 2·atan(tan(45°)·1440/3440) = 0.664 rad,
+so the stock projection (cot(xfov/2), cot(yfov/2), the same as
+`FUN_1000f551`) stretches the Marine about 9% vertically: a narrow, "smashed
+in" face compared with stock at 4:3. The renderer now derives the vertical FOV
+from the horizontal one and the viewport shape for menu scenes
+(`avp2m_squarepx 1`). Level scenes are only logged unless `avp2m_squarepx 2`.
