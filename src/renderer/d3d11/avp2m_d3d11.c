@@ -3531,9 +3531,10 @@ static void hook_window_log(HWND h)
 {
     g_keepalive = cvar_int("avp2m_keepalive", 1);
     if (!h || h == g_sub_hwnd || (!cvar_int("avp2m_winlog", 1) && !g_keepalive)) return;
-    if (g_sub_hwnd && g_old_wndproc && IsWindow(g_sub_hwnd) &&
-        (WNDPROC)GetWindowLongPtrA(g_sub_hwnd, GWLP_WNDPROC) == log_wndproc)
+    if (g_sub_hwnd && g_old_wndproc && IsWindow(g_sub_hwnd)) {
+        if ((WNDPROC)GetWindowLongPtrA(g_sub_hwnd, GWLP_WNDPROC) != log_wndproc) return;   /* buried: keep it */
         SetWindowLongPtrA(g_sub_hwnd, GWLP_WNDPROC, (LONG_PTR)g_old_wndproc);
+    }
     g_old_wndproc = (WNDPROC)SetWindowLongPtrA(h, GWLP_WNDPROC, (LONG_PTR)log_wndproc);
     g_sub_hwnd = g_old_wndproc ? h : NULL;
 }
@@ -3593,10 +3594,18 @@ static int __cdecl r_init(RenderInit *init)
 static void __cdecl r_term(int full)
 {
     rlog("Term(%d)", full);
+    /* Unhook only when we are still on top. Otherwise (cshell or our mouse mapper subclassed over us) the
+       procedure stays in the chain, g_sub_hwnd stays set so the next Init doesn't hook a second time (that
+       would make g_old_wndproc point back up the chain: an endless loop), and the module is pinned. */
     if (g_sub_hwnd && g_old_wndproc && IsWindow(g_sub_hwnd) &&
-        (WNDPROC)GetWindowLongPtrA(g_sub_hwnd, GWLP_WNDPROC) == log_wndproc)
-        SetWindowLongPtrA(g_sub_hwnd, GWLP_WNDPROC, (LONG_PTR)g_old_wndproc);   /* this DLL may be unloaded next */
-    g_sub_hwnd = NULL;
+        (WNDPROC)GetWindowLongPtrA(g_sub_hwnd, GWLP_WNDPROC) == log_wndproc) {
+        SetWindowLongPtrA(g_sub_hwnd, GWLP_WNDPROC, (LONG_PTR)g_old_wndproc);
+        g_sub_hwnd = NULL;
+    } else if (g_sub_hwnd) {
+        HMODULE self;
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCSTR)(void *)log_wndproc, &self);
+        if (!IsWindow(g_sub_hwnd)) g_sub_hwnd = NULL;
+    }
     flush_batch();
     release_device();
 }
@@ -4215,12 +4224,86 @@ static void cursor_map(void *user, int kind, long *d)
         d[1] = o.y + (long)g_disp_y0;
         d[2] = o.x + (long)(g_disp_x0 + g_w * s);
         d[3] = o.y + (long)(g_disp_y0 + g_h * s);
+    } else if (kind == CURSOR_UNMAP_POINT) {
+        long gx = (long)(((float)(d[0] - o.x) - g_disp_x0) / s), gy = (long)(((float)(d[1] - o.y) - g_disp_y0) / s);
+        if (gx < 0) gx = 0;
+        if (gy < 0) gy = 0;
+        if (gx > (long)g_w - 1) gx = (long)g_w - 1;
+        if (gy > (long)g_h - 1) gy = (long)g_h - 1;
+        d[0] = o.x + gx;
+        d[1] = o.y + gy;
     } else {
         long gx = d[0] - o.x, gy = d[1] - o.y;
         if (gx < 0 || gy < 0 || gx > (long)g_w || gy > (long)g_h) return;
         d[0] = o.x + (long)(g_disp_x0 + gx * s);
         d[1] = o.y + (long)(g_disp_y0 + gy * s);
     }
+}
+
+/* Mouse messages carry client coordinates of the real window, but the game's menus (cshell.dll's own
+ * window hook) expect game pixels. cshell subclasses the window after we do, so a small procedure is
+ * put on top of the chain whenever something else is on top, and maps the coordinates before anyone
+ * sees them. Each instance needs its own "previous procedure", hence a few identical thunks; a nested
+ * instance (when cshell hooked over an earlier one) passes messages through untouched. The module is
+ * pinned (never unloaded), so a procedure left inside the chain can't point at freed code. */
+static int g_mouse_in;
+static int g_mouse_map_on = -1;
+static int map_mouse_lparam(LPARAM *l)
+{
+    long p[2];
+    POINT o = { 0, 0 };
+    if (!g_hwnd || !(g_disp_s > 0) || (g_disp_s == 1.0f && g_disp_x0 == 0 && g_disp_y0 == 0)) return 0;
+    ClientToScreen(g_hwnd, &o);
+    p[0] = o.x + (short)LOWORD(*l);
+    p[1] = o.y + (short)HIWORD(*l);
+    cursor_map(NULL, CURSOR_UNMAP_POINT, p);
+    *l = MAKELPARAM((WORD)(short)(p[0] - o.x), (WORD)(short)(p[1] - o.y));
+    return 1;
+}
+#define MOUSE_THUNKS 4
+static WNDPROC g_mouse_old[MOUSE_THUNKS];
+static int g_mouse_n;
+static LRESULT mouse_proc(int k, HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    LRESULT r;
+    int outer = !g_mouse_in;
+    if (outer && g_mouse_map_on > 0 && h == g_hwnd && m >= WM_MOUSEFIRST && m <= WM_MOUSELAST && m != WM_MOUSEWHEEL
+        && m != 0x020E /* WM_MOUSEHWHEEL: screen coordinates */) {
+        static int nlog;
+        LPARAM l0 = l;
+        if (map_mouse_lparam(&l) && m != WM_MOUSEMOVE && nlog < 24) {
+            nlog++;
+            rlog("mouse: msg %04x at %d,%d -> game %d,%d", m, (short)LOWORD(l0), (short)HIWORD(l0), (short)LOWORD(l), (short)HIWORD(l));
+        }
+    }
+    g_mouse_in++;
+    r = CallWindowProcA(g_mouse_old[k], h, m, w, l);
+    g_mouse_in--;
+    return r;
+}
+static LRESULT CALLBACK mouse_wndproc0(HWND h, UINT m, WPARAM w, LPARAM l) { return mouse_proc(0, h, m, w, l); }
+static LRESULT CALLBACK mouse_wndproc1(HWND h, UINT m, WPARAM w, LPARAM l) { return mouse_proc(1, h, m, w, l); }
+static LRESULT CALLBACK mouse_wndproc2(HWND h, UINT m, WPARAM w, LPARAM l) { return mouse_proc(2, h, m, w, l); }
+static LRESULT CALLBACK mouse_wndproc3(HWND h, UINT m, WPARAM w, LPARAM l) { return mouse_proc(3, h, m, w, l); }
+static WNDPROC const g_mouse_thunk[MOUSE_THUNKS] = { mouse_wndproc0, mouse_wndproc1, mouse_wndproc2, mouse_wndproc3 };
+static void ensure_mouse_front(void)
+{
+    WNDPROC cur;
+    int k;
+    if (g_mouse_map_on < 0) {
+        HMODULE self;
+        g_mouse_map_on = cvar_int("avp2m_mousemap", 1) != 0;
+        if (g_mouse_map_on)   /* pin: our window procedures may stay in the chain after Term */
+            GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                               (LPCSTR)(void *)ensure_mouse_front, &self);
+    }
+    if (!g_mouse_map_on || !g_hwnd || !IsWindow(g_hwnd)) return;
+    cur = (WNDPROC)GetWindowLongPtrA(g_hwnd, GWLP_WNDPROC);
+    for (k = 0; k < g_mouse_n; k++) if (cur == g_mouse_thunk[k]) return;   /* already on top */
+    if (g_mouse_n >= MOUSE_THUNKS) return;
+    k = g_mouse_n++;
+    g_mouse_old[k] = (WNDPROC)SetWindowLongPtrA(g_hwnd, GWLP_WNDPROC, (LONG_PTR)g_mouse_thunk[k]);
+    rlog("mouse: coordinate mapper %d on top of window procedure %p", k, (void *)g_mouse_old[k]);
 }
 
 static void __cdecl r_swap_buffers(uint32_t flags)
@@ -4245,7 +4328,7 @@ static void __cdecl r_swap_buffers(uint32_t flags)
             on = cvar_int("avp2m_cursorhooks", 1) != 0;
             if (on) avp2m_cursor_hooks_init(cursor_log, cursor_map, NULL);
         }
-        if (on && now - last > 1000) { avp2m_hook_cursor_apis(); last = now; }
+        if (now - last > 1000) { if (on) avp2m_hook_cursor_apis(); ensure_mouse_front(); last = now; }
     }
     {   /* automated test runs: avp2m_quitafter N closes the game N seconds after the first frame */
         static DWORD t0;

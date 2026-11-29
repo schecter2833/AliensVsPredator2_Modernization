@@ -216,3 +216,14 @@ Window messages (activate, focus, size, close) are logged as `window:` lines (`a
 - **Tool brushes:** surfaces with no shading bit at all (`0x20`, `0x40`, `0x80` lightmap, `0x800` terrain, `0x1000`) are tool brushes and are skipped, sky included. Any surface that uses the same texture as a tool brush is skipped too.
   - The terrain bit `0x800` counts as lit; without it, PH terrain (`0x901`) was dropped.
 - **Stale textures:** world batches now also store the SharedTexture. Each frame they check its renderer slot (`+0x0C`) and look the texture up again if the engine re-created it (BindTexture with `changed`, UnbindTexture). Before, the batch kept a pointer to freed memory.
+
+## Menu mouse clicks in scaled fullscreen
+
+The game's display mode, for example 800×600, is shown scaled inside a desktop-sized window, for example 2560×1080. The engine itself reads the mouse through DirectInput. The menus in `cshell.dll` work differently: they read Windows mouse messages and `GetCursorPos` in window pixels, so clicks landed in the wrong place and hovering highlighted the wrong items.
+
+The fix has three parts:
+- **Window procedure:** the renderer puts a small procedure on top of the window chain. This is needed because cshell subclasses the window after the renderer starts. The procedure maps client coordinates from the shown image back to game pixels, and nested copies pass messages through unchanged.
+- **`GetCursorPos`:** this is mapped the same way, but only for `cshell.dll`. The engine centres the cursor in real window pixels.
+- **Renderer restarts:** the module is pinned, and a `Term` that finds its log procedure buried no longer lets the next `Init` hook a second time. Hooking twice made the window procedures call each other in a loop.
+
+`avp2m_mousemap 0` disables the mapping.

@@ -2,7 +2,7 @@
  * Cursor API hooks for the original modules (lithtech.exe, cshell.dll).
  *
  * The engine reads the mouse through DirectInput and only touches the Windows
- * cursor through ClipCursor, SetCursorPos, ShowCursor and SetCursor. Those
+ * cursor through ClipCursor, SetCursorPos, GetCursorPos, ShowCursor and SetCursor. Those
  * calls assume the window is the size of the game's display mode. In our
  * upscaled borderless fullscreen it isn't, so the renderer gets a chance to
  * map rectangles and points from game pixels to where the game image is
@@ -29,13 +29,15 @@ typedef BOOL (WINAPI *ClipCursor_t)(const RECT *);
 typedef BOOL (WINAPI *SetCursorPos_t)(int, int);
 typedef int  (WINAPI *ShowCursor_t)(BOOL);
 typedef HCURSOR (WINAPI *SetCursor_t)(HCURSOR);
+typedef BOOL (WINAPI *GetCursorPos_t)(POINT *);
 
 static ClipCursor_t   real_ClipCursor;
 static SetCursorPos_t real_SetCursorPos;
 static ShowCursor_t   real_ShowCursor;
 static SetCursor_t    real_SetCursor;
+static GetCursorPos_t real_GetCursorPos;
 
-static volatile LONG g_ncalls[4];
+static volatile LONG g_ncalls[5];
 static volatile LONG g_show_count;     /* game's view: last ShowCursor result */
 static volatile LONG g_last_cursor;    /* last cursor handle the game set */
 
@@ -95,6 +97,21 @@ static HCURSOR WINAPI hook_SetCursor(HCURSOR c)
     return real_SetCursor(c);
 }
 
+/* The game reads the cursor in its own pixels (menus); map back from where the image is shown. */
+static BOOL WINAPI hook_GetCursorPos(POINT *pt)
+{
+    BOOL r = real_GetCursorPos(pt);
+    long p[2];
+    char b[120];
+    LONG n;
+    if (!r || !pt || !g_map) return r;
+    p[0] = pt->x; p[1] = pt->y;
+    g_map(g_map_user, CURSOR_UNMAP_POINT, p);
+    if (want_log(4, &n)) { wsprintfA(b, "GetCursorPos %ld,%ld -> %ld,%ld [call %ld]", pt->x, pt->y, p[0], p[1], n); g_log(b); }
+    pt->x = p[0]; pt->y = p[1];
+    return r;
+}
+
 /* Replace one user32 import in a module. Returns 1 if patched. */
 static int patch_import(HMODULE mod, const char *name, void *hook, void **orig)
 {
@@ -143,6 +160,7 @@ void avp2m_cursor_hooks_init(cursor_log_fn log, cursor_map_fn map, void *user)
     if (!real_SetCursorPos) real_SetCursorPos = (SetCursorPos_t)(void *)GetProcAddress(u32, "SetCursorPos");
     if (!real_ShowCursor)   real_ShowCursor   = (ShowCursor_t)(void *)GetProcAddress(u32, "ShowCursor");
     if (!real_SetCursor)    real_SetCursor    = (SetCursor_t)(void *)GetProcAddress(u32, "SetCursor");
+    if (!real_GetCursorPos) real_GetCursorPos = (GetCursorPos_t)(void *)GetProcAddress(u32, "GetCursorPos");
 }
 
 int avp2m_hook_cursor_apis(void)
@@ -170,6 +188,9 @@ int avp2m_hook_cursor_apis(void)
         patched += patch_import(mods[i], "SetCursorPos", (void *)hook_SetCursorPos, (void **)&real_SetCursorPos);
         patched += patch_import(mods[i], "ShowCursor", (void *)hook_ShowCursor, (void **)&real_ShowCursor);
         patched += patch_import(mods[i], "SetCursor", (void *)hook_SetCursor, (void **)&real_SetCursor);
+        /* only the client shell: the engine centres the cursor in real window pixels */
+        if (!lstrcmpiA(file, "cshell.dll"))
+            patched += patch_import(mods[i], "GetCursorPos", (void *)hook_GetCursorPos, (void **)&real_GetCursorPos);
         if (g_log) { char b[MAX_PATH + 40]; wsprintfA(b, "cursor hooks: %s, %d imports patched so far", file, patched); g_log(b); }
     }
     return patched;

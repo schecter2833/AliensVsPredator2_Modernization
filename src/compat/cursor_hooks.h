@@ -4,6 +4,7 @@
 /* Hooks for the Windows cursor calls of the game modules (see cursor_hooks.c). */
 #define CURSOR_MAP_RECT  0   /* data: RECT in screen coordinates, as the game passed it */
 #define CURSOR_MAP_POINT 1   /* data: long[2] screen point */
+#define CURSOR_UNMAP_POINT 2 /* data: long[2] screen point where the image is shown -> game-pixel screen point */
 typedef void (*cursor_log_fn)(const char *line);
 typedef void (*cursor_map_fn)(void *user, int kind, long *data);
 

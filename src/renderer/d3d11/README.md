@@ -68,6 +68,7 @@ Console variables:
 | `avp2m_wmstrict` | 1 | 0 also draws lit world models the engine did not report visible, unless an invisible object owns them (diagnostics; brings back trigger brushes). Read live. |
 | `avp2m_worldtrans` | 1 | Draws transparent-flagged level surfaces (surface flag 0x08: grates, glass, mist and grime overlays) alpha-blended after the solid world; 0 draws them solid with an alpha cut-off (old behaviour). Read at level load. |
 | `avp2m_keepalive` | 1 | In fullscreen, keeps the game running when it loses focus (alt-tab) instead of letting the engine shut down and exit. Read at startup. |
+| `avp2m_mousemap` | 1 | Maps Windows mouse positions (menu clicks and hover) from the scaled fullscreen image back to game pixels. Read at startup. |
 | `avp2m_winlog` | 1 | Logs the game window's activate, focus, size and close messages. Read at startup. |
 | `avp2m_shadowlm` | 2 | Shadow-mask light animations: 0 off, 1 colour x mask, 2 colour x mask x falloff x N.L. Read at level load. |
 | `avp2m_lightanims` | 1 | 0 stops relighting animated lightmaps (diagnostics). Read live. |
