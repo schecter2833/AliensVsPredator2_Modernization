@@ -163,11 +163,14 @@ typedef struct RTexture {
     void *shared;                    /* engine SharedTexture */
     uint32_t mean;                   /* average colour 0xRRGGBB of the smallest uploaded mip (diagnostics) */
     uint32_t aref;                   /* DTX command string "AlphaRef N" (stock ALPHAREF for this texture), 0 if none */
+    uint32_t cutpct;                 /* diagnostics: percent of mip-0 texels the model alpha test removes (32-bit/DXT1/DXT3) */
+    uint32_t fmt;                    /* DTX format (3 = 32-bit, 4 DXT1, 5 DXT3, 6 DXT5) */
     struct RTexture *next;
 } RTexture;
 static RTexture *g_textures;
 static int g_gen_mips = 1;   /* cvar avp2m_genmips: complete short mip chains of 32-bit textures */
 static int g_twin_cull = 1;
+static int g_atest_skipfull = 1;   /* cvar avp2m_atestskip: no model alpha test for textures it would remove entirely */
 static int g_mdl_cull = 1;    /* cvar avp2m_mdlcull: cull back faces of all model pieces like stock (0: twins only) */
 static int g_level_frame;     /* a level scene (draw mode 1) was rendered since the last present */
 static int g_menu_zoom = -1;  /* cvar avp2m_menuzoom: scale the game's 640x480 menus to the window height */  /* cvar avp2m_twincull: 0 off, 1 cull CCW-wound (stock D3DCULL_CCW), 2 cull CW-wound */
@@ -286,8 +289,8 @@ static const char k_hlsl3d[] =
     "  if (lmscale.y > 0.5) return float4(saturate(l), 1);\n"
     "  float3 o = c.rgb * l; return float4(lmscale.z > 0.5 ? o : saturate(o), 1); }\n"
     "float4 ps(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.5); return shade(i, c); }\n"
-    "float4 ps_ms(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - i.c.a * (255.0 / 125.0) - 0.002); return shade(i, c); }\n"
-    "float4 ps_mse(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - i.c.a * (255.0 / 125.0) - 0.002);\n"
+    "float4 ps_ms(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(i.c.a > 125.5 / 255.0 ? 1.0 : c.a - i.c.a * (255.0 / 125.0) - 0.002); return shade(i, c); }\n"
+    "float4 ps_mse(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(i.c.a > 125.5 / 255.0 ? 1.0 : c.a - i.c.a * (255.0 / 125.0) - 0.002);\n"
     "  float4 o = shade(i, c); float3 e = lm.Sample(sl, i.luv).rgb;\n"
     "  return float4(lmscale.z > 0.5 ? max(o.rgb + e - 0.5, 0) : saturate(o.rgb + e - 0.5), 1); }\n"
     "float4 ps_wt(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.004);\n"
@@ -1182,6 +1185,32 @@ static RTexture *create_texture(void *shared)
             blog++;
         }
     }
+    rt->fmt = fmt;
+    {   /* diagnostics: how much of mip 0 does ALPHAFUNC GREATER aref remove? */
+        const uint8_t *d0 = (const uint8_t *)init[0].pSysMem;
+        uint64_t ncut = 0, ntot = 0;
+        uint32_t x, y;
+        if (fmt == 3) {
+            for (y = 0; y < h; y++) for (x = 0; x < w; x++, ntot++)
+                if (d0[y * init[0].SysMemPitch + x * 4 + 3] <= rt->aref) ncut++;
+        } else if (fmt == 5 || fmt == 4) {
+            for (y = 0; y < (h + 3) / 4; y++) for (x = 0; x < (w + 3) / 4; x++) {
+                const uint8_t *blk = d0 + y * init[0].SysMemPitch + x * (fmt == 4 ? 8 : 16);
+                int t;
+                if (fmt == 5) {
+                    for (t = 0; t < 16; t++, ntot++) {
+                        uint32_t a4 = (blk[t >> 1] >> ((t & 1) * 4)) & 15;
+                        if (a4 * 17 <= rt->aref) ncut++;
+                    }
+                } else {
+                    uint32_t c0 = blk[0] | blk[1] << 8, c1 = blk[2] | blk[3] << 8, bits = RD32(blk, 4);
+                    for (t = 0; t < 16; t++, ntot++)
+                        if (c0 <= c1 && ((bits >> (t * 2)) & 3) == 3) ncut++;
+                }
+            }
+        }
+        rt->cutpct = ntot ? (uint32_t)(ncut * 100 / ntot) : 0;
+    }
     rt->shared = shared;
     rt->next = g_textures;
     g_textures = rt;
@@ -1850,6 +1879,7 @@ static void build_world(RenderContext *rc)
     g_gen_mips = cvar_int("avp2m_genmips", 1);
     g_twin_cull = cvar_int("avp2m_twincull", 1);
     g_mdl_cull = cvar_int("avp2m_mdlcull", 1);
+    g_atest_skipfull = cvar_int("avp2m_atestskip", 1);
     {   /* LightSaturate is the stock renderer's own console variable; same name, same default */
         const char *ls = cvar_string("LightSaturate");
         float v = (ls && *ls) ? (float)atof(ls) : 1.0f;
@@ -2607,6 +2637,25 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                      (unsigned long)RD32(o, OBJ_FLAGS), (unsigned long)RD32(o, OBJ_FLAGS2), o[0x94], o[0x95], o[0x96], o[0x97]);
             }
         }
+        {   /* diagnostics: follow dropships (the alien intro's landing) about once a second */
+            const char *fn = (const char *)RDPTR(m, 0x04);
+            static DWORD last_ds;
+            DWORD now = GetTickCount();
+            if (!readable(fn, 8) || fn[0] < 0x20 || fn[0] > 0x7E) fn = (const char *)(m + 0x04);
+            if ((strstr(fn, "ropship") || strstr(fn, "ROPSHIP")) && now - last_ds > 1000 && !strstr(fn, "MENU")) {
+                const float *op = (const float *)(o + OBJ_POS);
+                float wp0[3], wp1[3], n1[3];
+                const float *nn = nodes + (nnodes > 1 ? 16 : 0);
+                n1[0] = nn[3]; n1[1] = nn[7]; n1[2] = nn[11];
+                xform34(om, n1, wp1);
+                wp0[0] = om[3]; wp0[1] = om[7]; wp0[2] = om[11];
+                last_ds = now;
+                rlog("dropship %p (%s): pos %d,%d,%d flags %08lx alpha %d, node 1 at %d,%d,%d (origin %d,%d,%d) cam %d,%d,%d",
+                     (const void *)o, fn, (int)op[0], (int)op[1], (int)op[2], (unsigned long)RD32(o, OBJ_FLAGS), o[0x97],
+                     (int)wp1[0], (int)wp1[1], (int)wp1[2],
+                     (int)wp0[0], (int)wp0[1], (int)wp0[2], (int)campos[0], (int)campos[1], (int)campos[2]);
+            }
+        }
         {   /* the stock renderer sorts models with alpha < 255 into a translucent list */
             uint32_t a8 = o[0x97];
             mblend = (RD32(o, OBJ_FLAGS2) & 4) ? 2 : (a8 < 255 && g_ps_mdl) ? 1 : 0;
@@ -2852,9 +2901,11 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                         if (!ok) nbad++;
                     } else nbad++;
                 }
-                rlog("  piece %lu: %lu verts %lu tris skin %lu lods %lu tex %s, %lu unweighted, %lu with no valid node, box %d..%d %d..%d %d..%d",
+                rlog("  piece %lu: %lu verts %lu tris skin %lu lods %lu tex %s %lux%lu fmt %lu aref %lu cuts %lu%%, %lu unweighted, %lu with no valid node, box %d..%d %d..%d %d..%d",
                      (unsigned long)pi, (unsigned long)nverts, (unsigned long)ntris, (unsigned long)skin, (unsigned long)RD32(pc, 0x3C),
-                     tex ? "ok" : "none", (unsigned long)nzero, (unsigned long)nbad,
+                     tex ? "ok" : "none", tex ? (unsigned long)tex->w : 0ul, tex ? (unsigned long)tex->h : 0ul,
+                     tex ? (unsigned long)tex->fmt : 0ul, tex ? (unsigned long)tex->aref : 0ul, tex ? (unsigned long)tex->cutpct : 0ul,
+                     (unsigned long)nzero, (unsigned long)nbad,
                      (int)mn[0], (int)mx[0], (int)mn[1], (int)mx[1], (int)mn[2], (int)mx[2]);
             }
             if (pdiag) {   /* diagnostics: weight sums and node use of this piece */
@@ -2989,7 +3040,10 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                     w->rgba = 0;
                     /* solid pieces carry the texture's AlphaRef in vertex alpha (x 0.49, below the 0.5
                        that selects lightmapping in shade()); ps_ms cuts texels with alpha <= it */
-                    cc[nv_out] = light[idx] | (mblend ? malpha : (uint32_t)((tex ? tex->aref : 0) * 125u / 255u) << 24);
+                    /* 126: no alpha test. A texture whose alpha test would remove every texel (the guard's, Eisenberg's
+                       and the smuggler's head skins have alpha 0 everywhere) is not a cut-out; stock draws those heads. */
+                    cc[nv_out] = light[idx] | (mblend ? malpha : (tex && tex->cutpct >= 99 && g_atest_skipfull) ? 126u << 24 :
+                                                (uint32_t)((tex ? tex->aref : 0) * 125u / 255u) << 24);
                     nv_out++;
                 }
             }

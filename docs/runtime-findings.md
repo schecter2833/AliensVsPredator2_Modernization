@@ -334,3 +334,14 @@ used `sum(w_i * (M_i * offset_i))`, which pulled split vertices toward their
 nodes (the eyelids stuck out of the face as a band, and the cheek was dented).
 The engine's in-memory weights keep the same layout. `tools/abc_pieces.py`
 parses the section.
+
+## Head skins with alpha 0 everywhere
+
+Many character head skins in AVP2.REZ (`guard_head`, `eisenberg_head`,
+`Smuggler_head`, `mccain_head`, `Officer_Head`, ...) are DXT3 with alpha 0 in
+every texel; others (`Guard2_Head`, `merc*_head`) are alpha 15 everywhere.
+Stock draws all of them, so the model alpha test (`ALPHAFUNC GREATER`,
+enabled around the model pass at `0x10028742`) cannot be cutting these. The
+renderer measures what share of mip 0 the alpha test would remove and skips
+the test for textures where that is 99% or more (`avp2m_atestskip 1`), which
+brings back the missing heads. Real cut-out skins keep the test.
