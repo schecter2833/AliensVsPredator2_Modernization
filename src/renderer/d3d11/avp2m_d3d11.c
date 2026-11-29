@@ -86,6 +86,7 @@ static uint32_t g_w = 640, g_h = 480;          /* game render resolution */
 static uint32_t g_tw = 640, g_xoff = 0;
 static int g_widescreen = 1;
 static int g_wm_vis = 1;
+static int g_wm_strict = 1;   /* hide every world model the engine did not report visible */
 static int g_world_trans = 1;   /* cvar avp2m_worldtrans (read at level load): blend SURF_TRANSPARENT surfaces */
 static int g_light_anims = 1;   /* cvar avp2m_wmvis: 0 draws every world model BSP (old behaviour) */
 static uint32_t g_last_clear;   /* last screen clear colour (RGB), diagnostics */
@@ -165,7 +166,7 @@ typedef struct RTexture {
 } RTexture;
 static RTexture *g_textures;
 
-typedef struct DrawBatch { RTexture *tex; int lmpage; int bsp; UINT first, count; int trans; } DrawBatch;
+typedef struct DrawBatch { RTexture *tex; void *shared; int lmpage; int bsp; UINT first, count; int trans; int tool; } DrawBatch;
 
 /* Lightmap atlas pages (built per world at load). */
 #define LM_PAGE 2048
@@ -188,6 +189,8 @@ typedef struct RenderContext {
     uint8_t *sky;                    /* per frame: 1 = BSP belongs to the sky */
     uint8_t *wm;                     /* 1 = BSP is a world model (info flag 2): drawn only while an object shows it */
     uint8_t *wmvis;                  /* per frame: 1 = a visible object (or the sky list) uses this world model */
+    uint8_t *wmown;                  /* per frame: 1 = some object in the world tree (visible or not) owns this world model */
+    uint8_t *wmlit;                  /* 1 = the BSP has at least one lit, drawable surface (not just tool brushes) */
     uint32_t *vcol;                  /* CPU copy, for light animation updates */
     int built;
     /* animated light (flicker anims): polygons that reference a light animation
@@ -1488,7 +1491,7 @@ static void lm_release(RenderContext *rc)
     rc->nlmpages = 0;
 }
 
-typedef struct BuildTri { int bsp; RTexture *tex; int lmpage; WVertex v[3]; uint32_t col[3]; int dyn; uint8_t corner[3]; uint8_t trans; } BuildTri;
+typedef struct BuildTri { int bsp; RTexture *tex; int lmpage; WVertex v[3]; uint32_t col[3]; int dyn; uint8_t corner[3]; uint8_t trans; uint8_t tool; } BuildTri;
 
 static int cmp_tri(const void *a, const void *b)
 {
@@ -1496,6 +1499,7 @@ static int cmp_tri(const void *a, const void *b)
     uintptr_t x = (uintptr_t)p->tex, y = (uintptr_t)q->tex;
     if (p->bsp != q->bsp) return p->bsp - q->bsp;
     if (p->trans != q->trans) return (int)p->trans - (int)q->trans;
+    if (p->tool != q->tool) return (int)p->tool - (int)q->tool;
     if (x != y) return x < y ? -1 : 1;
     return (p->lmpage > q->lmpage) - (p->lmpage < q->lmpage);
 }
@@ -1588,7 +1592,9 @@ static void build_world(RenderContext *rc)
     rc->sky = (uint8_t *)calloc(nbsp ? nbsp : 1, 1);
     rc->wm = (uint8_t *)calloc(nbsp ? nbsp : 1, 1);
     rc->wmvis = (uint8_t *)calloc(nbsp ? nbsp : 1, 1);
-    rc->nbsps = (rc->bsps && rc->bsp_xf && rc->sky && rc->wm && rc->wmvis) ? nbsp : 0;
+    rc->wmown = (uint8_t *)calloc(nbsp ? nbsp : 1, 1);
+    rc->wmlit = (uint8_t *)calloc(nbsp ? nbsp : 1, 1);
+    rc->nbsps = (rc->bsps && rc->bsp_xf && rc->sky && rc->wm && rc->wmvis && rc->wmown && rc->wmlit) ? nbsp : 0;
     for (b = 0; b < nbsp; b++) {
         const uint8_t *entry = RDPTR(list, b * 4), *bsp, *polies;
         uint32_t np, pi;
@@ -1596,9 +1602,10 @@ static void build_world(RenderContext *rc)
         bsp = RDPTR(entry, 4);
         if (!readable(bsp, 0xA8)) continue;
         if (rc->nbsps) rc->bsps[b] = bsp;
-        /* WorldBsp +0x48 info flags: 0x14 main world (PhysicsBSP), 0x08 terrain, 0x20 VisBSP (visibility
-           only, not drawn), 0x02 world model (doors, water and AI volumes, sky pieces...) */
-        if (rc->nbsps) rc->wm[b] = (RD32(bsp, 0x48) & 0x20) ? 2 : (RD32(bsp, 0x48) & 0x02) ? 1 : 0;
+        /* WorldBsp +0x48 info flags: 0x14 main world (PhysicsBSP), 0x08 terrain, 0x20 VisBSP,
+           0x02 world model (doors, water and AI volumes, sky pieces...) */
+        /* VisBSP is drawn like the main world: in AVP2 m6s1 it holds 3151 polygons of real level geometry */
+        if (rc->nbsps) rc->wm[b] = (RD32(bsp, 0x48) & 0x02) ? 1 : 0;
         {   /* diagnostics: BSP names and info words */
             static int nbl;
             if (nbl < 140 && !(RD32(bsp, 0x48) & 0x02)) {   /* the level's own BSPs, not world models */
@@ -1642,6 +1649,9 @@ static void build_world(RenderContext *rc)
                 }
             }
             if (sflags & (SURF_INVISIBLE | SURF_SKY)) { hidden++; continue; }
+            /* lit = lightmapped, vertex-lit, flat-shaded or fullbright; the water/occluder tool brushes
+               of PH exh3s2 have none of these (flags 0x101) */
+            if (rc->nbsps && (sflags & (0x20 | 0x40 | SURF_LIGHTMAP | 0x800 | 0x1000))) rc->wmlit[b] = 1;
             if (hide_mask && (sflags & (uint32_t)hide_mask) == (uint32_t)hide_match) { hidden++; continue; }   /* diagnostics */
             tex = get_texture((void *)(uintptr_t)RD32(surface, 0x2C));
             if (tex) { iw = 1.0f / (float)tex->w; ih = 1.0f / (float)tex->h; }
@@ -1724,6 +1734,9 @@ static void build_world(RenderContext *rc)
                 tris[n].lmpage = lmpage;
                 tris[n].dyn = dyn;
                 tris[n].trans = (sflags & SURF_TRANSPARENT) && g_world_trans ? 1 : 0;
+                /* no shading bit at all (not lightmapped, vertex-lit, flat or fullbright): editor tool
+                   brushes such as the OCCLUDER walls in PH exh3s2; hidden outside the sky */
+                tris[n].tool = (sflags & (0x20 | 0x40 | SURF_LIGHTMAP | 0x800 | 0x1000)) ? 0 : 1;
                 tris[n].corner[0] = 0; tris[n].corner[1] = (uint8_t)k; tris[n].corner[2] = (uint8_t)(k + 1);
                 tris[n].col[0] = lmpage >= 0 ? 0xFF000000u : have_vc ? vcols[0] : 0x00808080u;
                 tris[n].col[1] = lmpage >= 0 ? 0xFF000000u : have_vc ? vcols[k] : 0x00808080u;
@@ -1752,6 +1765,21 @@ static void build_world(RenderContext *rc)
     }
 
     if (n) {
+        /* A texture seen on a tool brush (the OCCLUDER texture on PH's unlit water/occluder volumes) marks
+           every surface using it as a tool brush: exh3s2 also has OCCLUDER brushes with ordinary lit flags. */
+        RTexture *tooltex[16];
+        size_t ntt = 0, nmarked = 0, z2;
+        for (i = 0; i < n; i++)
+            if (tris[i].tool && tris[i].tex && ntt < 16) {
+                for (z2 = 0; z2 < ntt && tooltex[z2] != tris[i].tex; z2++) ;
+                if (z2 == ntt) tooltex[ntt++] = tris[i].tex;
+            }
+        if (ntt)
+            for (i = 0; i < n; i++)
+                if (!tris[i].tool)
+                    for (z2 = 0; z2 < ntt; z2++)
+                        if (tris[i].tex == tooltex[z2]) { tris[i].tool = 1; nmarked++; break; }
+        if (ntt) rlog("world: %lu tool-brush textures, %lu more triangles marked as tool brushes", (unsigned long)ntt, (unsigned long)nmarked);
         qsort(tris, n, sizeof *tris, cmp_tri);
         verts = (WVertex *)malloc(n * 3 * sizeof *verts);
         rc->batches = (DrawBatch *)calloc(n, sizeof *rc->batches);
@@ -1779,10 +1807,13 @@ static void build_world(RenderContext *rc)
                 if (!rc->nbatches || rc->batches[rc->nbatches - 1].tex != tris[i].tex ||
                     rc->batches[rc->nbatches - 1].lmpage != tris[i].lmpage ||
                     rc->batches[rc->nbatches - 1].bsp != tris[i].bsp ||
-                    rc->batches[rc->nbatches - 1].trans != (int)tris[i].trans) {
+                    rc->batches[rc->nbatches - 1].trans != (int)tris[i].trans ||
+                    rc->batches[rc->nbatches - 1].tool != (int)tris[i].tool) {
+                    rc->batches[rc->nbatches].tool = tris[i].tool;
                     rc->batches[rc->nbatches].bsp = tris[i].bsp;
                     rc->batches[rc->nbatches].trans = tris[i].trans;
                     rc->batches[rc->nbatches].tex = tris[i].tex;
+                    rc->batches[rc->nbatches].shared = tris[i].tex ? tris[i].tex->shared : NULL;
                     rc->batches[rc->nbatches].lmpage = tris[i].lmpage;
                     rc->batches[rc->nbatches].first = (UINT)(i * 3);
                     rc->nbatches++;
@@ -2902,6 +2933,9 @@ static void set_world_rows(const float *m)
  * transform (identity until a door or lift moves). */
 #define WM_BSP 0x1B0
 #define WM_XF  0x1F8
+static uint8_t *g_all_wm[1024];   /* every world-model object the tree query returns, wanted or not */
+static uint32_t g_nall_wm;
+static int obj_wanted(const uint8_t *obj);
 static void update_world_models(RenderContext *rc)
 {
     uint32_t i, b;
@@ -2910,6 +2944,7 @@ static void update_world_models(RenderContext *rc)
     if (!rc->nbsps) return;
     memset(rc->bsp_xf, 0, rc->nbsps * sizeof *rc->bsp_xf);
     memset(rc->wmvis, 0, rc->nbsps);
+    memset(rc->wmown, 0, rc->nbsps);
     for (i = 0; i < g_nvis_objs; i++) {
         const uint8_t *o = g_vis_objs[i], *bsp;
         const float *m;
@@ -2936,6 +2971,40 @@ static void update_world_models(RenderContext *rc)
                          (int)(m[k * 4] * 1000), (int)(m[k * 4 + 1] * 1000), (int)(m[k * 4 + 2] * 1000), (int)(m[k * 4 + 3] * 1000));
                 rlog("  wm pos %d,%d,%d", (int)((const float *)(o + OBJ_POS))[0], (int)((const float *)(o + OBJ_POS))[1],
                      (int)((const float *)(o + OBJ_POS))[2]);
+            }
+        }
+    }
+    {   /* which world models belong to an object at all; log the ones the visibility filter drops */
+        static int nul;
+        for (i = 0; i < g_nall_wm; i++) {
+            const uint8_t *o = g_all_wm[i], *bsp = RDPTR(o, WM_BSP);
+            char nm[33]; int q2;
+            for (b = 0; b < rc->nbsps; b++) if (rc->bsps[b] == bsp) break;
+            if (b == rc->nbsps) continue;
+            if (obj_wanted(o)) continue;
+            rc->wmown[b] = 1;   /* owned by an object that is not visible (a door's other state, a switch) */
+            if (nul >= 12) continue;
+            for (q2 = 0; q2 < 32 && bsp[4 + q2] >= 32 && bsp[4 + q2] < 127; q2++) nm[q2] = (char)bsp[4 + q2];
+            nm[q2] = 0;
+            nul++;
+            rlog("  dropped wm obj %p bsp %lu '%s' flags %08lx flags2 %08lx +124 %08lx", (const void *)o, (unsigned long)b, nm,
+                 (unsigned long)RD32(o, OBJ_FLAGS), (unsigned long)RD32(o, OBJ_FLAGS2), (unsigned long)RD32(o, 0x124));
+        }
+    }
+    {   /* diagnostics, once per level: world-model BSPs that end up hidden */
+        static const RenderContext *seen;
+        static int frames;
+        if (seen != rc && ++frames > 120) {   /* a couple of seconds into the level, once the object lists are filled */
+            int nh = 0;
+            seen = rc; frames = 0;
+            for (b = 0; b < rc->nbsps && nh < 80; b++) {
+                const uint8_t *bsp = rc->bsps[b];
+                char nm[33]; int q2;
+                if (rc->wm[b] != 1 || rc->wmvis[b] || !bsp) continue;
+                for (q2 = 0; q2 < 32 && bsp[4 + q2] >= 32 && bsp[4 + q2] < 127; q2++) nm[q2] = (char)bsp[4 + q2];
+                nm[q2] = 0;
+                nh++;
+                rlog("  wm bsp %lu '%s' not visible, invisible owner %d, lit %d, polys %lu", (unsigned long)b, nm, rc->wmown[b], rc->wmlit[b], (unsigned long)RD32(bsp, 0xA4));
             }
         }
     }
@@ -3222,6 +3291,7 @@ static void render_world(const uint8_t *sd)
             g_world_sun = cvar_int("avp2m_worldsun", 1);
             g_skin_normalize = cvar_int("avp2m_skinnorm", 1);
             g_wm_vis = cvar_int("avp2m_wmvis", 1);
+            g_wm_strict = cvar_int("avp2m_wmstrict", 1);
             g_light_anims = cvar_int("avp2m_lightanims", 1);
             if (!(g_particle_scale > 0.01f && g_particle_scale < 100.0f)) g_particle_scale = 1.0f;
             g_model_sat = (float)cvar_int("avp2m_modelsat", 200) / 100.0f;
@@ -3353,9 +3423,20 @@ static void render_world(const uint8_t *sd)
             const float *xf = (bb >= 0 && (uint32_t)bb < rc->nbsps) ? rc->bsp_xf[bb] : NULL;
             int is_sky = (bb >= 0 && (uint32_t)bb < rc->nbsps) && rc->sky[bb];
             if (is_sky != (pass == 0)) continue;
+            /* VisBSP is drawn (AVP2 m6s1 keeps its start room there). A world model the engine didn't report
+               as visible this frame is hidden: doors' other states, water/AI volumes and trigger brushes such as
+               PH exh3s2's 'music1trigger', whose OCCLUDER-textured faces covered the sky. avp2m_wmstrict 0 draws
+               lit unreported world models that no invisible object owns (diagnostics). */
             if (bb >= 0 && (uint32_t)bb < rc->nbsps && !is_sky && g_wm_vis &&
-                (rc->wm[bb] == 2 || (rc->wm[bb] == 1 && !rc->wmvis[bb]))) continue;   /* hidden world model / VisBSP */
+                (rc->wm[bb] == 2 || (rc->wm[bb] == 1 && !rc->wmvis[bb] && (g_wm_strict || rc->wmown[bb] || !rc->wmlit[bb])))) continue;
+            if (rc->batches[bi].tool && g_wm_vis) continue;   /* tool brushes (OCCLUDER), sky included */
             if (xf != cur_xf) { set_world_rows(xf); cur_xf = xf; }
+            /* The engine can release and re-create a texture during a level (BindTexture with changed,
+               UnbindTexture). The batch's RTexture pointer is then stale and its memory may already hold
+               another texture (a use-after-free waiting to happen), so check it against the
+               SharedTexture's renderer-data slot each frame and look the texture up again when it moved. */
+            if (rc->batches[bi].shared && RD32(rc->batches[bi].shared, 0x0C) != (uint32_t)(uintptr_t)rc->batches[bi].tex)
+                rc->batches[bi].tex = get_texture(rc->batches[bi].shared);
             srv[0] = rc->batches[bi].tex ? rc->batches[bi].tex->srv : g_white_srv;
             srv[1] = (lp >= 0 && lp < rc->nlmpages && rc->lmpages[lp].srv) ? rc->lmpages[lp].srv : g_white_srv;
             ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 2, srv);
@@ -3607,10 +3688,15 @@ static int obj_wanted(const uint8_t *obj)
 {
     return obj && (RD32(obj, OBJ_FLAGS) & 1) && !(RD32(obj, OBJ_FLAGS2) & 0x100) && !(RD32(obj, 0x124) & 0x400);
 }
+static void note_all(uint8_t *obj)
+{
+    if (obj && readable(obj, 0x200) && obj[OBJ_TYPE] == 2 && g_nall_wm < 1024) g_all_wm[g_nall_wm++] = obj;
+}
 static void __cdecl vis_on_object(uint8_t *obj, void *user)
 {
     (void)user;
     g_nvis_seen++;
+    note_all(obj);
     if (!obj_wanted(obj) || g_nvis_objs >= MAX_VIS_OBJECTS) return;
     g_vis_objs[g_nvis_objs++] = obj;
 }
@@ -3625,6 +3711,7 @@ static void __cdecl vis_on_object_list(void *list_head, uint8_t ***out, uint32_t
         uint8_t *obj = (uint8_t *)RDPTR(it, 8);
         if (!obj || RD32(obj, 0x190)) break;
         g_nvis_listed++;
+        note_all(obj);
         if (obj_wanted(obj)) {
             if (out && count && *out) (*out)[(*count)++] = obj;
             if (g_nvis_objs < MAX_VIS_OBJECTS) g_vis_objs[g_nvis_objs++] = obj;
@@ -3797,6 +3884,7 @@ static void collect_objects(const uint8_t *world, const float *eye)
     uint8_t *tree;
     static int logged, calls;
     g_nvis_objs = g_nvis_seen = g_nvis_listed = 0;
+    g_nall_wm = 0;
     calls++;
     if (!readable(world, 0x70)) return;
     tree = (uint8_t *)world + 0x6C;
@@ -4343,6 +4431,8 @@ static void __cdecl r_delete_context(void *ctx)
     free(rc->sky);
     free(rc->wm);
     free(rc->wmvis);
+    free(rc->wmown);
+    free(rc->wmlit);
     free(rc->batches);
     free(rc);
 }

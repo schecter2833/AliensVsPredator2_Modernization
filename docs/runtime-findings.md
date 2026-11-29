@@ -204,3 +204,15 @@ The renderer now subclasses the game window, logging only. It doesn't pass `WM_A
 - the game closed normally at 75 s
 
 Window messages (activate, focus, size, close) are logged as `window:` lines (`avp2m_winlog`).
+
+## m6s1's missing start room and PH exh3s2's OCCLUDER sky
+
+- **AVP2 m6s1:** the start room was missing because the renderer never drew the `VisBSP`. In this level that BSP (info `0x20`) holds 3,151 polygons of real geometry, including the start room. The `VisBSP` is now drawn like the main world. In PH exh3s2 it has only 6 polygons.
+- **PH exh3s2:** the sky and some close-up cutscene views were filled with the green OCCLUDER texture.
+  - **What it wasn't:** the culprit was not the unlit Water/AI volumes, which were already hidden.
+  - **Culprit:** `music1trigger` (bsp 459), a trigger brush. It is a world model the engine never reports as visible, and its 150 faces carry a "lit" surface flag.
+  - **Why it showed:** an interim rule drew lit world models that no invisible object owns. The rule was added while chasing m6s1, and it let this brush through.
+  - **Fix:** the rule is back to strict: a world model the engine does not report visible is not drawn. `avp2m_wmstrict 0` brings the relaxed rule back for diagnostics.
+- **Tool brushes:** surfaces with no shading bit at all (`0x20`, `0x40`, `0x80` lightmap, `0x800` terrain, `0x1000`) are tool brushes and are skipped, sky included. Any surface that uses the same texture as a tool brush is skipped too.
+  - The terrain bit `0x800` counts as lit; without it, PH terrain (`0x901`) was dropped.
+- **Stale textures:** world batches now also store the SharedTexture. Each frame they check its renderer slot (`+0x0C`) and look the texture up again if the engine re-created it (BindTexture with `changed`, UnbindTexture). Before, the batch kept a pointer to freed memory.
