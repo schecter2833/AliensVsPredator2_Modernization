@@ -345,3 +345,8 @@ enabled around the model pass at `0x10028742`) cannot be cutting these. The
 renderer measures what share of mip 0 the alpha test would remove and skips
 the test for textures where that is 99% or more (`avp2m_atestskip 1`), which
 brings back the missing heads. Real cut-out skins keep the test.
+
+The alien intro's dropship (`dropshipanim.abc`, four 512x512 DXT5 skins) was
+missing for the same reason: its skins as loaded have alpha 0 in every texel
+(the renderer's measure of mip 0 reports 100% cut), so the alpha test erased
+the whole ship. With DXT5 included in the measure the ship draws again.
