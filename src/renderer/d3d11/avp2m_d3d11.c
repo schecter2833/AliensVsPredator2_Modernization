@@ -163,7 +163,8 @@ typedef struct RTexture {
     void *shared;                    /* engine SharedTexture */
     uint32_t mean;                   /* average colour 0xRRGGBB of the smallest uploaded mip (diagnostics) */
     uint32_t aref;                   /* DTX command string "AlphaRef N" (stock ALPHAREF for this texture), 0 if none */
-    uint32_t cutpct;                 /* diagnostics: percent of mip-0 texels the model alpha test removes (32-bit/DXT1/DXT3) */
+    uint32_t cutpct;                 /* percent of mip-0 texels the model alpha test (alpha <= aref) removes */
+    uint32_t cut50;                  /* percent of mip-0 texels the world alpha test (alpha < 0.5) removes */
     uint32_t fmt;                    /* DTX format (3 = 32-bit, 4 DXT1, 5 DXT3, 6 DXT5) */
     struct RTexture *next;
 } RTexture;
@@ -221,7 +222,7 @@ static int g_sun_on;
 static float g_model_sat = 2.0f;        /* model color multiplier (stock: 2x); cvar avp2m_modelsat x100 */
 static int g_lmdebug;                /* cvar avp2m_lmdebug: 1 light only, 2 vertex colour only */
 static ID3D11VertexShader *g_vs3d;
-static ID3D11PixelShader  *g_ps3d, *g_ps_spr, *g_ps_mdl, *g_ps_wt, *g_ps_ms, *g_ps_mse;
+static ID3D11PixelShader  *g_ps3d, *g_ps_spr, *g_ps_mdl, *g_ps_wt, *g_ps_ms, *g_ps_mse, *g_ps_nc;
 static ID3D11DepthStencilState *g_ds_test;      /* depth test, no depth write */
 static ID3D11Buffer *g_cbw;                     /* b1: object-to-world rows (3 x float4) */
 #define MAX_SPRITES 16384             /* sprites plus particles */
@@ -290,6 +291,7 @@ static const char k_hlsl3d[] =
     "  if (lmscale.y > 0.5) return float4(saturate(l), 1);\n"
     "  float3 o = c.rgb * l; return float4(lmscale.z > 0.5 ? o : saturate(o), 1); }\n"
     "float4 ps(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.5); return shade(i, c); }\n"
+    "float4 ps_nc(VO i) : SV_Target { return shade(i, t.Sample(s, i.uv)); }\n"
     "float4 ps_ms(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(i.c.a > 125.5 / 255.0 ? 1.0 : c.a - i.c.a * (255.0 / 125.0) - 0.002); return shade(i, c); }\n"
     "float4 ps_mse(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(i.c.a > 125.5 / 255.0 ? 1.0 : c.a - i.c.a * (255.0 / 125.0) - 0.002);\n"
     "  float4 o = shade(i, c); float3 e = lm.Sample(sl, i.luv).rgb;\n"
@@ -367,6 +369,13 @@ static int create_shaders(void)
                 ID3D10Blob_Release(sb);
             } else {
                 rlog("sprite shader compile failed: %s", err ? (char *)ID3D10Blob_GetBufferPointer(err) : "?");
+            }
+            sb = NULL;
+            if (SUCCEEDED(compile(k_hlsl3d, sizeof(k_hlsl3d) - 1, "avp2m3d", NULL, NULL, "ps_nc", "ps_4_0", 0, 0, &sb, &err))) {
+                ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(sb), ID3D10Blob_GetBufferSize(sb), NULL, &g_ps_nc);
+                ID3D10Blob_Release(sb);
+            } else {
+                rlog("no-cut world shader compile failed: %s", err ? (char *)ID3D10Blob_GetBufferPointer(err) : "?");
             }
             sb = NULL;
             if (SUCCEEDED(compile(k_hlsl3d, sizeof(k_hlsl3d) - 1, "avp2m3d", NULL, NULL, "ps_wt", "ps_4_0", 0, 0, &sb, &err))) {
@@ -714,6 +723,7 @@ static void release_device(void)
     SAFE_RELEASE(g_ps_ms, ID3D11PixelShader);
     SAFE_RELEASE(g_ps_mse, ID3D11PixelShader);
     SAFE_RELEASE(g_ps_wt, ID3D11PixelShader);
+    SAFE_RELEASE(g_ps_nc, ID3D11PixelShader);
     SAFE_RELEASE(g_vs_fs, ID3D11VertexShader);
     SAFE_RELEASE(g_ps_tonemap, ID3D11PixelShader);
     SAFE_RELEASE(g_cb_tm, ID3D11Buffer);
@@ -1189,11 +1199,14 @@ static RTexture *create_texture(void *shared)
     rt->fmt = fmt;
     {   /* diagnostics: how much of mip 0 does ALPHAFUNC GREATER aref remove? */
         const uint8_t *d0 = (const uint8_t *)init[0].pSysMem;
-        uint64_t ncut = 0, ntot = 0;
+        uint64_t ncut = 0, ntot = 0, nc50 = 0;
         uint32_t x, y;
         if (fmt == 3) {
-            for (y = 0; y < h; y++) for (x = 0; x < w; x++, ntot++)
-                if (d0[y * init[0].SysMemPitch + x * 4 + 3] <= rt->aref) ncut++;
+            for (y = 0; y < h; y++) for (x = 0; x < w; x++, ntot++) {
+                uint32_t a8 = d0[y * init[0].SysMemPitch + x * 4 + 3];
+                if (a8 <= rt->aref) ncut++;
+                if (a8 < 128) nc50++;
+            }
         } else if (fmt == 6) {   /* DXT5: two endpoints and 3-bit indices */
             for (y = 0; y < (h + 3) / 4; y++) for (x = 0; x < (w + 3) / 4; x++) {
                 const uint8_t *blk = d0 + y * init[0].SysMemPitch + x * 16;
@@ -1204,8 +1217,11 @@ static RTexture *create_texture(void *shared)
                 if (a0 > a1) for (k5 = 1; k5 < 7; k5++) pal[k5 + 1] = ((7 - k5) * a0 + k5 * a1) / 7;
                 else { for (k5 = 1; k5 < 5; k5++) pal[k5 + 1] = ((5 - k5) * a0 + k5 * a1) / 5; pal[6] = 0; pal[7] = 255; }
                 for (t = 0; t < 6; t++) bits |= (uint64_t)blk[2 + t] << (8 * t);
-                for (t = 0; t < 16; t++, ntot++)
-                    if (pal[(bits >> (3 * t)) & 7] <= rt->aref) ncut++;
+                for (t = 0; t < 16; t++, ntot++) {
+                    uint32_t a8 = pal[(bits >> (3 * t)) & 7];
+                    if (a8 <= rt->aref) ncut++;
+                    if (a8 < 128) nc50++;
+                }
             }
         } else if (fmt == 5 || fmt == 4) {
             for (y = 0; y < (h + 3) / 4; y++) for (x = 0; x < (w + 3) / 4; x++) {
@@ -1215,15 +1231,17 @@ static RTexture *create_texture(void *shared)
                     for (t = 0; t < 16; t++, ntot++) {
                         uint32_t a4 = (blk[t >> 1] >> ((t & 1) * 4)) & 15;
                         if (a4 * 17 <= rt->aref) ncut++;
+                        if (a4 * 17 < 128) nc50++;
                     }
                 } else {
                     uint32_t c0 = blk[0] | blk[1] << 8, c1 = blk[2] | blk[3] << 8, bits = RD32(blk, 4);
                     for (t = 0; t < 16; t++, ntot++)
-                        if (c0 <= c1 && ((bits >> (t * 2)) & 3) == 3) ncut++;
+                        if (c0 <= c1 && ((bits >> (t * 2)) & 3) == 3) { ncut++; nc50++; }
                 }
             }
         }
         rt->cutpct = ntot ? (uint32_t)(ncut * 100 / ntot) : 0;
+        rt->cut50 = ntot ? (uint32_t)(nc50 * 100 / ntot) : 0;
     }
     rt->shared = shared;
     rt->next = g_textures;
@@ -2032,10 +2050,11 @@ static void build_world(RenderContext *rc)
                     for (q2 = 0; q2 < 32 && bsp[4 + q2] >= 32 && bsp[4 + q2] < 127; q2++) nm[q2] = (char)bsp[4 + q2];
                     nm[q2] = 0;
                     nprobe++;
-                    rlog("probe: bsp %lu '%s' info %08lx poly at %d,%d,%d normal x100 %d,%d,%d nv %lu flags %08lx tex %p %lux%lu%s",
+                    rlog("probe: bsp %lu '%s' info %08lx poly at %d,%d,%d normal x100 %d,%d,%d nv %lu flags %08lx tex %p %lux%lu fmt %lu mean %06lx cut50 %lu%%%s",
                          (unsigned long)b, nm, (unsigned long)RD32(bsp, 0x48), (int)cx, (int)cy, (int)cz,
                          (int)(plane[0] * 100), (int)(plane[1] * 100), (int)(plane[2] * 100), (unsigned long)nv,
                          (unsigned long)sflags, (void *)tq, tq ? (unsigned long)tq->w : 0ul, tq ? (unsigned long)tq->h : 0ul,
+                         tq ? (unsigned long)tq->fmt : 0ul, tq ? (unsigned long)tq->mean : 0ul, tq ? (unsigned long)tq->cut50 : 0ul,
                          (sflags & SURF_SKY) ? " SKY-skipped" : (sflags & SURF_INVISIBLE) ? " INVISIBLE-skipped" : "");
                 }
             }
@@ -4169,6 +4188,7 @@ static void render_world(const uint8_t *sd)
     if (rc) {
         UINT bi;
         const float *cur_xf = NULL;
+        int cur_nc = 0;
         float skypos[3], sr[3], su[3], sf[3];
         int pass, nsky = mark_sky_bsps(rc, sd, pos, skypos);
         static int sky_logged;
@@ -4217,6 +4237,7 @@ static void render_world(const uint8_t *sd)
        int tpass;
        for (tpass = 0; tpass < 2; tpass++) {
         if (tpass == 1) {   /* translucent world surfaces: blended, depth-tested, no depth write */
+            if (cur_nc) { ID3D11DeviceContext_PSSetShader(g_ctx, g_ps3d, NULL, 0); cur_nc = 0; }
             if (!g_ps_wt) break;
             ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_wt, NULL, 0);
             ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_ALPHA], bf, 0xFFFFFFFFu);
@@ -4247,6 +4268,11 @@ static void render_world(const uint8_t *sd)
             srv[0] = rc->batches[bi].tex ? rc->batches[bi].tex->srv : g_white_srv;
             srv[1] = (lp >= 0 && lp < rc->nlmpages && rc->lmpages[lp].srv) ? rc->lmpages[lp].srv : g_white_srv;
             ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 2, srv);
+            {   /* World textures whose alpha is under half everywhere (a_open's landing-pad walls, dk_Wall*) are not
+                   cut-outs: the 0.5 alpha cut would erase them, and stock draws them solid. avp2m_atestskip 0 restores. */
+                int nc = tpass == 0 && g_ps_nc && g_atest_skipfull && rc->batches[bi].tex && rc->batches[bi].tex->cut50 >= 99;
+                if (nc != cur_nc) { ID3D11DeviceContext_PSSetShader(g_ctx, nc ? g_ps_nc : g_ps3d, NULL, 0); cur_nc = nc; }
+            }
             ID3D11DeviceContext_Draw(g_ctx, rc->batches[bi].count, rc->batches[bi].first);
         }
         if (tpass == 1) {
