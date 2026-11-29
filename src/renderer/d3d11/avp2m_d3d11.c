@@ -1130,8 +1130,11 @@ static RTexture *create_texture(void *shared)
     rt->w = w;
     rt->h = h;
     {   /* average colour of the smallest uploaded mip (diagnostics: identify textures in logs) */
-        const uint8_t *m = td + 0xCC + (i - 1) * 0x18, *d = (const uint8_t *)init[i - 1].pSysMem;
-        uint32_t mw = RD32(m, 0), mh = RD32(m, 4), x, y, n = 0;
+        /* Size from the level itself: past the engine's chain (generated mips) the header has no entry */
+        const uint8_t *d = (const uint8_t *)init[i - 1].pSysMem;
+        uint32_t mw = w >> (i - 1), mh = h >> (i - 1), x, y, n = 0;
+        if (!mw) mw = 1;
+        if (!mh) mh = 1;
         uint64_t r = 0, g = 0, b = 0;
         if (fmt == 3) {
             for (y = 0; y < mh; y++) for (x = 0; x < mw; x++) {
