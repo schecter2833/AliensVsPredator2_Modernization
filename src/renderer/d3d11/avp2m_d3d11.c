@@ -280,7 +280,7 @@ static const char k_hlsl3d[] =
     "  if (lmscale.y > 0.5) return float4(saturate(l), 1);\n"
     "  float3 o = c.rgb * l; return float4(lmscale.z > 0.5 ? o : saturate(o), 1); }\n"
     "float4 ps(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.5); return shade(i, c); }\n"
-    "float4 ps_ms(VO i) : SV_Target { return shade(i, t.Sample(s, i.uv)); }\n"
+    "float4 ps_ms(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.002); return shade(i, c); }\n"
     "float4 ps_wt(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.004);\n"
     "  float3 lmc = lm.Sample(sl, i.luv).rgb * lmscale.x * i.c.a;\n"
     "  float3 l = (i.c.a > 0.5 ? lmc : i.c.rgb) + dyn(i.wp);\n"
@@ -1290,9 +1290,22 @@ static void shadow_light(const uint8_t *world, const uint8_t *poly, const uint8_
  * lightmaps, and drawing both z-fights (a1s1: flickering unlit patches); in AVP2 m6s1 it also holds
  * surfaces found nowhere else. A set of (vertex position, plane normal) keys from the main world lets
  * the build skip VisBSP polygons whose corners mostly coincide with main-world corners on the same plane. */
-static int g_visbsp_mode = 2;
-static uint64_t *g_vkeys;
+static int g_visbsp_mode = 3;
+/* VisBSP and the main world (PhysicsBSP): in most levels the VisBSP repeats main-world surfaces, with the
+ * detailed textures the player sees (a1s1's grooved floor plates) but without lightmaps; the stock renderer
+ * shows those VisBSP textures lit like the main world. In AVP2 m6s1 the VisBSP also holds surfaces found
+ * nowhere else. Corner keys (rounded position + plane normal) match the two:
+ *   mode 3 (default): a main-world polygon whose corners are mostly VisBSP corners is not drawn, and the
+ *            VisBSP polygon over it borrows its lightmap; VisBSP-only polygons draw as they are;
+ *   mode 2: skip VisBSP polygons that duplicate the main world; 1: draw both; 0: never draw the VisBSP. */
+typedef struct LMInfo { const uint8_t *poly; int page, x, y, w, h; float O[3], P[3], Q[3]; } LMInfo;
+static uint64_t *g_vkeys;          /* main-world corner keys */
+static const uint8_t **g_vpoly;    /* main-world polygon per key */
 static uint32_t g_vkey_cap;
+static uint64_t *g_vvkeys;         /* VisBSP corner keys */
+static uint32_t g_vvkey_cap;
+static LMInfo *g_lmi;              /* lightmap frame of main-world polygons, by polygon pointer */
+static uint32_t g_lmi_cap;
 static uint64_t vkey(const float *p, const float *n)
 {
     uint64_t k = 0;
@@ -1309,30 +1322,68 @@ static uint64_t vkey(const float *p, const float *n)
     }
     return k | 1u;   /* never 0 (0 = empty slot) */
 }
-static void vkeys_add(uint64_t k)
+static uint32_t khash(uint64_t k, uint32_t cap) { return (uint32_t)((k * 0x9E3779B97F4A7C15ull) >> 40) & (cap - 1); }
+static void kset_add(uint64_t *t, const uint8_t **vals, uint32_t cap, uint64_t k, const uint8_t *v)
 {
-    uint32_t h = (uint32_t)((k * 0x9E3779B97F4A7C15ull) >> 40) & (g_vkey_cap - 1);
-    while (g_vkeys[h] && g_vkeys[h] != k) h = (h + 1) & (g_vkey_cap - 1);
-    g_vkeys[h] = k;
+    uint32_t h = khash(k, cap);
+    while (t[h] && t[h] != k) h = (h + 1) & (cap - 1);
+    t[h] = k;
+    if (vals) vals[h] = v;
 }
-static int vkeys_has(uint64_t k)
+static int kset_find(const uint64_t *t, uint32_t cap, uint64_t k)
 {
-    uint32_t h = (uint32_t)((k * 0x9E3779B97F4A7C15ull) >> 40) & (g_vkey_cap - 1);
-    if (!g_vkeys) return 0;
-    while (g_vkeys[h]) { if (g_vkeys[h] == k) return 1; h = (h + 1) & (g_vkey_cap - 1); }
-    return 0;
+    uint32_t h;
+    if (!t || !cap) return -1;
+    h = khash(k, cap);
+    while (t[h]) { if (t[h] == k) return (int)h; h = (h + 1) & (cap - 1); }
+    return -1;
 }
+static void lmi_put(const LMInfo *in)
+{
+    uint32_t h;
+    if (!g_lmi || !g_lmi_cap) return;
+    h = khash((uint64_t)(uintptr_t)in->poly, g_lmi_cap);
+    while (g_lmi[h].poly && g_lmi[h].poly != in->poly) h = (h + 1) & (g_lmi_cap - 1);
+    g_lmi[h] = *in;
+}
+static const LMInfo *lmi_get(const uint8_t *poly)
+{
+    uint32_t h;
+    if (!g_lmi || !g_lmi_cap || !poly) return NULL;
+    h = khash((uint64_t)(uintptr_t)poly, g_lmi_cap);
+    while (g_lmi[h].poly) { if (g_lmi[h].poly == poly) return &g_lmi[h]; h = (h + 1) & (g_lmi_cap - 1); }
+    return NULL;
+}
+static void vkeys_free(void)
+{
+    free(g_vkeys); free(g_vpoly); free(g_vvkeys); free(g_lmi);
+    g_vkeys = NULL; g_vpoly = NULL; g_vvkeys = NULL; g_lmi = NULL;
+    g_vkey_cap = g_vvkey_cap = g_lmi_cap = 0;
+}
+static uint32_t pow2_at_least(uint32_t n) { uint32_t c = 1024; while (c < n) c *= 2; return c; }
 static void vkeys_build(const uint8_t *list, uint32_t nbsp)
 {
-    uint32_t b, total = 0, pass;
-    free(g_vkeys); g_vkeys = NULL; g_vkey_cap = 0;
+    uint32_t b, pass, nmain = 0, nvis = 0, npoly = 0, first_vis = 0xFFFFFFFFu, last_main = 0;
+    vkeys_free();
+    for (b = 0; b < nbsp; b++) {   /* borrowing needs the main world built before the VisBSP */
+        const uint8_t *entry = RDPTR(list, b * 4), *bsp;
+        if (!readable(entry, 8) || !readable((bsp = RDPTR(entry, 4)), 0xA8)) continue;
+        if ((RD32(bsp, 0x48) & 0x20) && b < first_vis) first_vis = b;
+        if (RD32(bsp, 0x48) & 0x10) last_main = b;
+    }
+    if (g_visbsp_mode == 3 && first_vis != 0xFFFFFFFFu && first_vis < last_main) {
+        rlog("world: VisBSP comes before the main world; using VisBSP mode 2");
+        g_visbsp_mode = 2;
+    }
     for (pass = 0; pass < 2; pass++) {
         for (b = 0; b < nbsp; b++) {
             const uint8_t *entry = RDPTR(list, b * 4), *bsp, *polies;
-            uint32_t np, pi;
+            uint32_t np, pi, info;
             if (!readable(entry, 8)) continue;
             bsp = RDPTR(entry, 4);
-            if (!readable(bsp, 0xA8) || !(RD32(bsp, 0x48) & 0x10)) continue;   /* main world only */
+            if (!readable(bsp, 0xA8)) continue;
+            info = RD32(bsp, 0x48);
+            if (!(info & 0x30)) continue;   /* main world (0x10) and VisBSP (0x20) only */
             polies = RDPTR(bsp, 0xA0);
             np = RD32(bsp, 0xA4);
             if (np > 2000000 || !readable(polies, np * 4)) continue;
@@ -1345,27 +1396,56 @@ static void vkeys_build(const uint8_t *list, uint32_t nbsp)
                 nv = *(const uint16_t *)(poly + 0x54);
                 plane = (const float *)RDPTR(poly, 0x28);
                 if (nv < 3 || nv > 64 || !readable(vlist, nv * 0x18) || !readable(plane, 12)) continue;
+                if (pass == 0 && (info & 0x10)) npoly++;
                 for (k = 0; k < nv; k++) {
                     const float *pp = (const float *)RDPTR(vlist + k * 0x18, 0);
                     if (!readable(pp, 12)) continue;
-                    if (pass == 0) total++; else vkeys_add(vkey(pp, plane));
+                    if (pass == 0) { if (info & 0x10) nmain++; else nvis++; }
+                    else if (info & 0x10) kset_add(g_vkeys, g_vpoly, g_vkey_cap, vkey(pp, plane), poly);
+                    else kset_add(g_vvkeys, NULL, g_vvkey_cap, vkey(pp, plane), NULL);
                 }
             }
         }
         if (pass == 0) {
-            if (!total) return;
-            for (g_vkey_cap = 1024; g_vkey_cap < total * 2; g_vkey_cap *= 2) ;
+            if (!nmain || !nvis) return;
+            g_vkey_cap = pow2_at_least(nmain * 2);
+            g_vvkey_cap = pow2_at_least(nvis * 2);
+            g_lmi_cap = pow2_at_least(npoly * 2);
             g_vkeys = (uint64_t *)calloc(g_vkey_cap, sizeof *g_vkeys);
-            if (!g_vkeys) { g_vkey_cap = 0; return; }
+            g_vpoly = (const uint8_t **)calloc(g_vkey_cap, sizeof *g_vpoly);
+            g_vvkeys = (uint64_t *)calloc(g_vvkey_cap, sizeof *g_vvkeys);
+            g_lmi = (LMInfo *)calloc(g_lmi_cap, sizeof *g_lmi);
+            if (!g_vkeys || !g_vpoly || !g_vvkeys || !g_lmi) { vkeys_free(); return; }
         }
     }
 }
-static int visbsp_duplicate(const uint8_t *vlist, uint32_t nv, const float *plane)
+/* VisBSP polygon: returns the main-world polygon sharing most of its corners when at least half of
+   its corners are main-world corners on the same plane, else NULL */
+static const uint8_t *visbsp_match(const uint8_t *vlist, uint32_t nv, const float *plane)
+{
+    const uint8_t *cand[64];
+    uint32_t cnt[64], nc = 0, k, j, hit = 0, best = 0;
+    const uint8_t *bp = NULL;
+    for (k = 0; k < nv; k++) {
+        const float *pp = (const float *)RDPTR(vlist + k * 0x18, 0);
+        int h;
+        if (!readable(pp, 12) || (h = kset_find(g_vkeys, g_vkey_cap, vkey(pp, plane))) < 0) continue;
+        hit++;
+        for (j = 0; j < nc && cand[j] != g_vpoly[h]; j++) ;
+        if (j == nc && nc < 64) { cand[nc] = g_vpoly[h]; cnt[nc++] = 0; }
+        if (j < 64) cnt[j]++;
+    }
+    if (hit * 2 < nv) return NULL;
+    for (j = 0; j < nc; j++) if (cnt[j] > best) { best = cnt[j]; bp = cand[j]; }
+    return bp ? bp : (const uint8_t *)1;
+}
+/* main-world polygon whose corners are mostly VisBSP corners (the VisBSP draws it instead) */
+static int main_covered(const uint8_t *vlist, uint32_t nv, const float *plane)
 {
     uint32_t k, hit = 0;
     for (k = 0; k < nv; k++) {
         const float *pp = (const float *)RDPTR(vlist + k * 0x18, 0);
-        if (readable(pp, 12) && vkeys_has(vkey(pp, plane))) hit++;
+        if (readable(pp, 12) && kset_find(g_vvkeys, g_vvkey_cap, vkey(pp, plane)) >= 0) hit++;
     }
     return hit * 2 >= nv;
 }
@@ -1673,7 +1753,7 @@ static void build_world(RenderContext *rc)
 {
     const uint8_t *world = (const uint8_t *)rc->world;
     const uint8_t *list;
-    uint32_t nbsp, b, total_polys = 0, skipped = 0, hidden = 0, untextured = 0, visdup = 0, visdraw = 0;
+    uint32_t nbsp, b, total_polys = 0, skipped = 0, hidden = 0, untextured = 0, visdup = 0, visdraw = 0, viscov = 0, visborrow = 0, flatuv[3] = { 0, 0, 0 };
     int draw_untextured = cvar_int("avp2m_untextured", 0);   /* 1: draw texture-less surfaces white */
     g_shadow_lm = cvar_int("avp2m_shadowlm", 3);
     g_world_trans = cvar_int("avp2m_worldtrans", 1);
@@ -1729,9 +1809,9 @@ static void build_world(RenderContext *rc)
     rc->wmlit = (uint8_t *)calloc(nbsp ? nbsp : 1, 1);
     rc->nbsps = (rc->bsps && rc->bsp_xf && rc->sky && rc->wm && rc->wmvis && rc->wmown && rc->wmlit) ? nbsp : 0;
     {
-        int vmode = cvar_int("avp2m_visbsp", 2);   /* 0 never draw the VisBSP, 1 draw all of it, 2 skip duplicates */
+        int vmode = cvar_int("avp2m_visbsp", 3);   /* see g_visbsp_mode */
         g_visbsp_mode = vmode;
-        if (vmode == 2) vkeys_build(list, nbsp);
+        if (vmode >= 2) vkeys_build(list, nbsp); else vkeys_free();
     }
     for (b = 0; b < nbsp; b++) {
         const uint8_t *entry = RDPTR(list, b * 4), *bsp, *polies;
@@ -1765,6 +1845,8 @@ static void build_world(RenderContext *rc)
             RTexture *tex = NULL;
             float iw = 1.0f / 64, ih = 1.0f / 64;
             int lmpage = -1, lmx = 0, lmy = 0, have_vc = 0, dyn = -1;
+            int covered = 0, lmw = 0, lmh = 0;
+            const uint8_t *borrow = NULL;
             uint32_t vcols[64];
             float P[3] = { 0, 0, 0 }, Q[3] = { 0, 0, 0 }, O[3] = { 0, 0, 0 };
             if (!readable(poly, 0x58)) { skipped++; continue; }
@@ -1787,9 +1869,38 @@ static void build_world(RenderContext *rc)
                 }
             }
             if (sflags & (SURF_INVISIBLE | SURF_SKY)) { hidden++; continue; }
+            {   /* diagnostics: polygons whose texture coordinates are all the same (texture shows as one colour) */
+                static int dglog;
+                static const void *dgw;
+                uint32_t q3, same = 1;
+                const float *uv0 = (const float *)(vlist + 4);
+                if (dgw != world) { dgw = world; dglog = 0; }
+                for (q3 = 1; q3 < nv; q3++) {
+                    const float *uvq = (const float *)(vlist + q3 * 0x18 + 4);
+                    if (fabsf(uvq[0] - uv0[0]) > 0.01f || fabsf(uvq[1] - uv0[1]) > 0.01f) { same = 0; break; }
+                }
+                if (same) {
+                    flatuv[(RD32(bsp, 0x48) & 0x20) ? 1 : (RD32(bsp, 0x48) & 0x10) ? 0 : 2]++;
+                    if (dglog < 10) {
+                        const float *pp = (const float *)RDPTR(vlist, 0);
+                        RTexture *t3 = get_texture((void *)(uintptr_t)RD32(surface, 0x2C));
+                        dglog++;
+                        rlog("flat-uv poly: bsp %lu info %08lx flags %08lx tex %lux%lu uv %d,%d at %d,%d,%d nv %lu", (unsigned long)b,
+                             (unsigned long)RD32(bsp, 0x48), (unsigned long)sflags, t3 ? (unsigned long)t3->w : 0ul, t3 ? (unsigned long)t3->h : 0ul,
+                             (int)uv0[0], (int)uv0[1], readable(pp, 12) ? (int)pp[0] : 0, readable(pp, 12) ? (int)pp[1] : 0,
+                             readable(pp, 12) ? (int)pp[2] : 0, (unsigned long)nv);
+                    }
+                }
+            }
+            covered = 0;
+            borrow = NULL;
             if (RD32(bsp, 0x48) & 0x20) {   /* VisBSP */
-                if (g_visbsp_mode == 0 || (g_visbsp_mode == 2 && visbsp_duplicate(vlist, nv, plane))) { visdup++; continue; }
+                const uint8_t *m = g_visbsp_mode >= 2 ? visbsp_match(vlist, nv, plane) : NULL;
+                if (g_visbsp_mode == 0 || (g_visbsp_mode == 2 && m)) { visdup++; continue; }
+                if (g_visbsp_mode == 3 && m && m != (const uint8_t *)1) borrow = m;
                 visdraw++;
+            } else if (g_visbsp_mode == 3 && (RD32(bsp, 0x48) & 0x10) && main_covered(vlist, nv, plane)) {
+                covered = 1;   /* lightmap still placed (the VisBSP borrows it), triangles not emitted */
             }
             /* lit = lightmapped, vertex-lit, flat-shaded or fullbright; the water/occluder tool brushes
                of PH exh3s2 have none of these (flags 0x101) */
@@ -1843,6 +1954,25 @@ static void build_world(RenderContext *rc)
                     }
                 }
             }
+            if (lmpage >= 0 && (RD32(bsp, 0x48) & 0x10) && g_visbsp_mode == 3) {
+                LMInfo li;
+                li.poly = poly; li.page = lmpage; li.x = lmx; li.y = lmy; li.w = poly[0x4C]; li.h = poly[0x4D];
+                memcpy(li.O, O, sizeof O); memcpy(li.P, P, sizeof P); memcpy(li.Q, Q, sizeof Q);
+                lmi_put(&li);
+            }
+            if (covered && lmpage < 0) covered = 0;   /* nothing to lend: keep the main-world polygon */
+            if (covered) { viscov++; continue; }
+            if (borrow && lmpage < 0) {
+                const LMInfo *li = lmi_get(borrow);
+                if (li) {
+                    lmpage = li->page; lmx = li->x; lmy = li->y; lmw = li->w; lmh = li->h;
+                    memcpy(O, li->O, sizeof O); memcpy(P, li->P, sizeof P); memcpy(Q, li->Q, sizeof Q);
+                    visborrow++;
+                } else {   /* the main-world polygon kept its own drawing (no lightmap): skip the copy */
+                    visdraw--; visdup++;
+                    continue;
+                }
+            }
             /* Vertex colour stream: alpha 1 = lightmapped (colour unused); otherwise the
              * gouraud light from the light animations, or mid grey if there is none. */
             if (lmpage < 0 && (have_vc = lm_vertex_colors(world, poly, nv, vcols)) != 0) gouraud++;
@@ -1894,6 +2024,12 @@ static void build_world(RenderContext *rc)
                         float d0 = p[0] - O[0], d1 = p[1] - O[1], d2 = p[2] - O[2];
                         float tu = (d0 * P[0] + d1 * P[1] + d2 * P[2]) / grid + 0.5f;
                         float tv = (d0 * Q[0] + d1 * Q[1] + d2 * Q[2]) / grid + 0.5f;
+                        if (lmw > 0) {   /* borrowed lightmap: stay inside the main polygon's rectangle */
+                            if (tu < 0.5f) tu = 0.5f;
+                            if (tu > (float)lmw - 0.5f) tu = (float)lmw - 0.5f;
+                            if (tv < 0.5f) tv = 0.5f;
+                            if (tv > (float)lmh - 0.5f) tv = (float)lmh - 0.5f;
+                        }
                         tris[n].v[c].lu = (tu + (float)lmx) / (float)LM_PAGE;
                         tris[n].v[c].lv = (tv + (float)lmy) / (float)LM_PAGE;
                     } else {
@@ -2018,8 +2154,11 @@ static void build_world(RenderContext *rc)
              "(%lu hidden, %lu untextured, %lu skipped)", (unsigned long)nbsp, (unsigned long)total_polys,
              (unsigned long)n, (unsigned long)rc->nbatches, (unsigned long)ntex,
              (unsigned long)hidden, (unsigned long)untextured, (unsigned long)skipped);
-        rlog("world: VisBSP mode %d: %lu polygons drawn, %lu skipped as duplicates of the main world",
-             g_visbsp_mode, (unsigned long)visdraw, (unsigned long)visdup);
+        rlog("world: VisBSP mode %d: %lu polygons drawn (%lu lit with a main-world lightmap), %lu skipped; "
+             "%lu main-world polygons drawn by the VisBSP instead",
+             g_visbsp_mode, (unsigned long)visdraw, (unsigned long)visborrow, (unsigned long)visdup, (unsigned long)viscov);
+        rlog("world: polygons with flat texture coordinates: main %lu, VisBSP %lu, other %lu",
+             (unsigned long)flatuv[0], (unsigned long)flatuv[1], (unsigned long)flatuv[2]);
     {
         uint32_t q;
         for (q = 0; q < nfl; q++) {
@@ -2599,8 +2738,9 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         UINT strides[2] = { sizeof(WVertex), 4 }, offs[2] = { 0, 0 };
         ID3D11SamplerState *ss[2] = { g_samp_wrap, g_samp_linear };
         ID3D11DeviceContext_IASetVertexBuffers(g_ctx, 0, 2, vbs, strides, offs);
-        /* no alpha test on models: the stock renderer enables it only around its world-surface pass, and
-           character skins (Eisenberg's head, the Predator's shoulder cannon) keep other data in alpha */
+        /* models: stock alpha test is ALPHAFUNC GREATER with the texture's ALPHAREF (normally 0), so only
+           fully transparent texels are cut (the alien's teeth gaps), while skins with low but non-zero
+           alpha (Eisenberg's head, the Predator's shoulder cannon) stay; ps3d's 0.5 cut those away */
         ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_ms ? g_ps_ms : g_ps3d, NULL, 0);
         ID3D11DeviceContext_PSSetSamplers(g_ctx, 0, 2, ss);
         ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_on, 0);

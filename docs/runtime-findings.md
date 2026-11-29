@@ -253,3 +253,16 @@ These are now the defaults: `avp2m_shadowfirst 0` and `avp2m_shadowlm 3`. `Light
 Burst screenshots from a1s1, taken while the facehugger moves, showed large warm-lit wedges popping in and out over grey, unlit-looking floors and walls. That is z-fighting.
 
 Since the m6s1 fix, the renderer draws the level VisBSP. That BSP mostly repeats main-world (PhysicsBSP) surfaces without lightmaps (lightmap size 0×0), and only sometimes holds surfaces found nowhere else (m6s1's start room). The build now indexes main-world corners by rounded position and plane normal, and skips any VisBSP polygon with at least half its corners on main-world corners of the same plane. The log line "VisBSP mode 2: N drawn, M skipped" reports the result, and `avp2m_visbsp` 0/1/2 switches the behaviour.
+
+The original's screenshots of a1s1 show the VisBSP's textures (grooved floor plates) lit like the main world, not the main world's own textures. In 598 of a1s1's overlaps the two use different textures.
+
+Mode 3 is now the default:
+- A main-world polygon whose corners are mostly VisBSP corners on the same plane is not drawn. Its lightmap is still placed in the atlas.
+- The VisBSP polygon over it uses that lightmap: it takes the main polygon's lightmap frame and projects its own corners into it, clamped to the rectangle.
+- VisBSP-only geometry (m6s1) draws as before.
+- If the matching main polygon is vertex-lit (no lightmap to lend), the main polygon is kept and the VisBSP copy is skipped.
+- Mode 3 falls back to mode 2 if a VisBSP comes before the main world in the BSP list.
+
+## Model alpha test
+
+The stock renderer sets `ALPHAREF` per texture when binding it (render state 0x18 from texture `+0x16`, `FUN_10007a89`) and uses `ALPHAFUNC GREATER`. With the usual reference of 0, only fully transparent texels are cut. That is why the alien's teeth have gaps while skins with low but non-zero alpha stay visible. Solid model pieces now clip at alpha 0.002 instead of 0.5 (which lost heads) or not at all (which drew the teeth gaps as solid triangles).
