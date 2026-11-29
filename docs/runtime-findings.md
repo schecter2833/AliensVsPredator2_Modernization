@@ -239,3 +239,11 @@ The stock renderer never alpha-tests models. It sets `ALPHATESTENABLE` only arou
 The stock renderer relights vertex-lit polygons in `FUN_1002f780`. For each light animation on the polygon whose frame isn't -1 and whose intensity is at least 0.02, it blends the colour arrays of frames A (`+0x34`) and B (`+0x38`) by the blend byte (`+0x3C`). It then adds the result to the vertex colour with a saturating add (tables `DAT_10082168`: multiply, `DAT_10092168`: clamped add). Intensity only switches an animation on or off.
 
 Our version used frame A only and scaled every animation after the first by its intensity. On levels where most geometry is lit by light animations (a1s1: 15,900 of 21,900 polygons), fading and flickering lights popped instead of blending smoothly. It now matches the stock renderer. The lightmap path (`FUN_10033210`) does copy the first animation unscaled and scale the rest, and ours already matched that.
+
+## Shadow-mask lights (dithered shadows)
+
+The stock decoder `FUN_10032503` alternates byte run lengths starting with the shadow state: its two-byte table is `{0x00, 0xFF}` and its index starts at 0. We started lit (`avp2m_shadowfirst 1`), so every shadow-mask light was inverted, giving dithered-looking, wrong lighting in places like the a1s1 facehugger start.
+
+`FUN_100338d0` blends the decoded masks of frames A and B by the blend byte. It then lights each texel with colour × mask × `table[63 × (1 − d²/r²)]`, where texels beyond the radius get nothing. The table, built by `FUN_100329d0`, holds min(1, i/63 × `LightSaturate`) × 65536, and `LightSaturate` is a console variable with default 1.0. There is no N·L term.
+
+These are now the defaults: `avp2m_shadowfirst 0` and `avp2m_shadowlm 3`. `LightSaturate` is read from the engine.

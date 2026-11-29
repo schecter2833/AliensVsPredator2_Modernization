@@ -1206,7 +1206,7 @@ static const uint8_t *lm_entry(const uint8_t *anim, int frame, uint32_t entry)
 /* Shadow-mask entries: bytes are run lengths of alternating states over the w*h texels
  * (e.g. 15x15 = 30 bytes summing to 225). Output 255 for lit texels, 0 for shadowed.
  * avp2m_shadowfirst picks the state of the first run (default 1 = lit). */
-static int g_shadow_first = 1;
+static int g_shadow_first = 0;   /* stock FUN_10032503 starts with the shadow state (0), then 255 */
 static int lm_decode_mask(const uint8_t *src, uint32_t size, uint32_t *dst, uint32_t count)
 {
     uint32_t outn = 0, i, k;
@@ -1225,7 +1225,8 @@ static int lm_decode_mask(const uint8_t *src, uint32_t size, uint32_t *dst, uint
  * point light at anim +0x44 (xyz), colour +0x50 (0-255 floats), radius +0x5C. Turns the decoded mask
  * in m into colour texels. avp2m_shadowlm 1: colour x mask (mask taken to include falloff);
  * 2: colour x mask x (1 - d/r) x N.L. */
-static int g_shadow_lm = 2;
+static int g_shadow_lm = 3;
+static float g_light_saturate = 1.0f;   /* engine console variable LightSaturate (stock default 1) */   /* 3 = stock: colour x mask x clamp(LightSaturate x (1 - d^2/r^2)) */
 static void shadow_light(const uint8_t *world, const uint8_t *poly, const uint8_t *anim, uint32_t w, uint32_t h,
                          float inten, uint32_t *m)
 {
@@ -1251,7 +1252,15 @@ static void shadow_light(const uint8_t *world, const uint8_t *poly, const uint8_
         uint32_t i = y * w + x, mk = m[i] & 0xFF, o = 0;
         float f = (float)mk / 255.0f * inten;
         int k;
-        if (g_shadow_lm == 2) {
+        if (g_shadow_lm == 3) {   /* stock FUN_100338d0: 64-step table of min(1, LightSaturate x (1 - d^2/r^2)) */
+            float p[3], d2 = 0, t;
+            for (k = 0; k < 3; k++) { float dd; p[k] = O[k] + grid * ((float)x * P[k] + (float)y * Q[k]); dd = L[k] - p[k]; d2 += dd * dd; }
+            if (!(rad > 0) || d2 >= rad * rad) f = 0;
+            else {
+                t = (float)(int)(63.0f * (1.0f - d2 / (rad * rad))) / 63.0f * g_light_saturate;
+                f *= t > 1.0f ? 1.0f : t;
+            }
+        } else if (g_shadow_lm == 2) {
             float p[3], d[3], dist, att, ndl;
             for (k = 0; k < 3; k++) { p[k] = O[k] + grid * ((float)x * P[k] + (float)y * Q[k]); d[k] = L[k] - p[k]; }
             dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) + 1e-4f;
@@ -1302,8 +1311,14 @@ static int lm_gather(const uint8_t *world, const uint8_t *poly, uint32_t w, uint
         if (fa == -1 || !(inten >= 0.02f)) continue;
         if (RD32(anim, 0x20) != 0) {   /* shadow-mask light: frames hold a mask, light from anim +0x44.. */
             if (!g_shadow_lm) continue;
-            ea = lm_entry(anim, fa, ei);
+            ea = lm_entry(anim, (blend >= 255 && fb >= 0) ? fb : fa, ei);
             if (!ea || !lm_decode_mask(RDPTR(ea, 0), *(const uint16_t *)(ea + 4), a, count)) continue;
+            if (fa != fb && blend >= 1 && blend < 255 && fb >= 0) {   /* stock blends the two frames' masks */
+                eb = lm_entry(anim, fb, ei);
+                if (eb && lm_decode_mask(RDPTR(eb, 0), *(const uint16_t *)(eb + 4), b, count))
+                    for (i = 0; i < count; i++)
+                        a[i] = (uint32_t)((int)a[i] + ((((int)b[i] - (int)a[i]) * blend) >> 8));
+            }
             shadow_light(world, poly, anim, w, h, inten, a);
             goto accumulate;
         }
@@ -1576,9 +1591,14 @@ static void build_world(RenderContext *rc)
     const uint8_t *list;
     uint32_t nbsp, b, total_polys = 0, skipped = 0, hidden = 0, untextured = 0;
     int draw_untextured = cvar_int("avp2m_untextured", 0);   /* 1: draw texture-less surfaces white */
-    g_shadow_lm = cvar_int("avp2m_shadowlm", 2);
+    g_shadow_lm = cvar_int("avp2m_shadowlm", 3);
     g_world_trans = cvar_int("avp2m_worldtrans", 1);
-    g_shadow_first = cvar_int("avp2m_shadowfirst", 1);
+    g_shadow_first = cvar_int("avp2m_shadowfirst", 0);
+    {   /* LightSaturate is the stock renderer's own console variable; same name, same default */
+        const char *ls = cvar_string("LightSaturate");
+        float v = (ls && *ls) ? (float)atof(ls) : 1.0f;
+        g_light_saturate = (v > 0.01f && v <= 10.0f) ? v : 1.0f;
+    }
     uint32_t fl[32], flc[32], nfl = 0;
     RTexture *flt[32][4];
     uint32_t nflt[32];
