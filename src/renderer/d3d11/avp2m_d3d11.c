@@ -4232,17 +4232,26 @@ static void present_frame(void)
     flush_batch();
     ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &none);
 
-    {   /* avp2m_shotevery N: save the game image every N seconds (unattended test runs), up to 20 */
-        static DWORD t0, lastread;
-        static int every, n;
+    {   /* avp2m_shotevery N: save the game image every N seconds (unattended test runs), up to avp2m_shotmax
+           (20); avp2m_shotms overrides the interval in milliseconds, avp2m_shotdelay waits N seconds first */
+        static DWORD t0, tstart, lastread;
+        static int every_ms, n, maxn = 20, delay;
         DWORD now = GetTickCount();
-        if (now - lastread > 1000) { every = cvar_int("avp2m_shotevery", 0); lastread = now; if (!t0) t0 = now; }
-        if (every > 0 && n < 20 && now - t0 >= (DWORD)every * 1000u) {
+        if (now - lastread > 1000) {
+            int ms = cvar_int("avp2m_shotms", 0);
+            every_ms = ms > 0 ? ms : cvar_int("avp2m_shotevery", 0) * 1000;
+            maxn = cvar_int("avp2m_shotmax", 20);
+            if (maxn > 999) maxn = 999;
+            delay = cvar_int("avp2m_shotdelay", 0);
+            lastread = now;
+            if (!t0) t0 = tstart = now;
+        }
+        if (every_ms > 0 && n < maxn && now - tstart >= (DWORD)delay * 1000u && now - t0 >= (DWORD)every_ms) {
             char path[96];
             const char *dir = cvar_string("avp2m_shotdir");
             if (!dir || !*dir || strlen(dir) > 40 || strpbrk(dir, ":\\/.")) dir = "avp2m_shots";   /* a plain folder name only */
             CreateDirectoryA(dir, NULL);
-            sprintf(path, "%s\\shot_%02d.bmp", dir, n);
+            sprintf(path, "%s\\shot_%03d.bmp", dir, n);
             if (save_texture_bmp(g_rt_tex, path)) rlog("screenshot %s (%lux%lu)", path, (unsigned long)g_tw, (unsigned long)g_h);
             n++;
             t0 = now;
