@@ -2019,7 +2019,8 @@ static void build_world(RenderContext *rc)
                 }
                 cx /= nv; cy /= nv; cz /= nv;
                 (void)pp0;
-                if (fabsf(cx - probe_x) < probe_r && fabsf(cy - probe_y) < probe_r && fabsf(cz - probe_z) < probe_r && nprobe < 400) {
+                if (fabsf(cx - probe_x) < probe_r && fabsf(cy - probe_y) < probe_r && fabsf(cz - probe_z) < probe_r && nprobe < 3000 &&
+                    strncmp((const char *)bsp + 4, "AIVolume", 8) != 0) {
                     RTexture *tq = get_texture((void *)(uintptr_t)RD32(surface, 0x2C));
                     char nm[33]; int q2;
                     for (q2 = 0; q2 < 32 && bsp[4 + q2] >= 32 && bsp[4 + q2] < 127; q2++) nm[q2] = (char)bsp[4 + q2];
