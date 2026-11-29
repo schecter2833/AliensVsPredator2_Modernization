@@ -3687,6 +3687,20 @@ static void update_world_models(RenderContext *rc)
             }
         }
         m = (const float *)(o + WM_XF);
+        if (readable(bsp, 0xF4) && strncmp((const char *)bsp + 4, "final_pad", 9) == 0) {   /* diagnostics: the alien intro's lift */
+            static DWORD lastfp;
+            DWORD now = GetTickCount();
+            if (now - lastfp > 1000) {
+                const float *op = (const float *)(o + OBJ_POS), *bmin = (const float *)(bsp + 0xC4), *bmax = (const float *)(bsp + 0xD0),
+                            *orig = (const float *)(bsp + 0xE8), *oq = (const float *)(o + 0x9C);
+                lastfp = now;
+                rlog("final_pad: pos %d,%d,%d rot x1000 %d,%d,%d,%d xf t %d,%d,%d diag x1000 %d,%d,%d | bsp box %d,%d,%d..%d,%d,%d +E8 %d,%d,%d",
+                     (int)op[0], (int)op[1], (int)op[2], (int)(oq[0] * 1000), (int)(oq[1] * 1000), (int)(oq[2] * 1000), (int)(oq[3] * 1000),
+                     (int)m[3], (int)m[7], (int)m[11], (int)(m[0] * 1000), (int)(m[5] * 1000), (int)(m[10] * 1000),
+                     (int)bmin[0], (int)bmin[1], (int)bmin[2], (int)bmax[0], (int)bmax[1], (int)bmax[2], (int)orig[0], (int)orig[1], (int)orig[2]);
+                rlog_dump("  final_pad bsp", bsp + 0xA0, 0x60);
+            }
+        }
         if (g_wm_pose && b < 1024 && readable(bsp, 0xF4) &&
             m[0] == 1 && m[5] == 1 && m[10] == 1 && m[1] == 0 && m[2] == 0 && m[4] == 0 &&
             m[6] == 0 && m[8] == 0 && m[9] == 0 && m[3] == 0 && m[7] == 0 && m[11] == 0) {
