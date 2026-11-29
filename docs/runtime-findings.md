@@ -305,3 +305,14 @@ so the stock projection (cot(xfov/2), cot(yfov/2), the same as
 in" face compared with stock at 4:3. The renderer now derives the vertical FOV
 from the horizontal one and the viewport shape for menu scenes
 (`avp2m_squarepx 1`). Level scenes are only logged unless `avp2m_squarepx 2`.
+
+## Models are drawn with back faces culled
+
+Stock sets `D3DRS_CULLMODE` CCW around the piece loop on the hardware T&L path
+(`0x1000436e`, flag `+0x8B0` from `ModelUseTnL` / rigid caching at
+`0x1000d6c6`), and its default software path culls too (it hides the inside
+of the menu alien's teeth). Drawing models double-sided showed the inward
+faces of the menu Marine's eyelid and eye-socket pieces over his face (a
+hard-edged patch around the eyes and a "pushed in" look). The renderer now
+culls back faces of every model piece (`avp2m_mdlcull 1`), and the other side
+when the object matrix is mirrored.

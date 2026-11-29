@@ -72,6 +72,7 @@ Console variables:
 | `avp2m_twincull` | 1 | Model pieces that have a twin (same vertex positions, reversed winding, own texture mapping) get back-face culling: 1 culls counter-clockwise like stock D3DCULL_CCW, 2 the other way (if the wrong side shows), 0 off. |
 | `avp2m_menuzoom` | 1 | At resolutions of 960x720 and up, frames without a level scene (menus, loading screens) show the game's centred 640x480 page scaled to the window height; the mouse follows. 0 shows them at their native pixel size. |
 | `avp2m_squarepx` | 1 | Square pixels: derive the vertical FOV from the horizontal one and the viewport shape. 0 off, 1 menu scenes, 2 all scenes |
+| `avp2m_mdlcull` | 1 | Cull back faces of all model pieces like stock (mirrored models cull the other side). 0: only twin pieces |
 | `avp2m_worldtrans` | 1 | Draws transparent-flagged level surfaces (surface flag 0x08: grates, glass, mist and grime overlays) alpha-blended after the solid world; 0 draws them solid with an alpha cut-off (old behaviour). Read at level load. |
 | `avp2m_keepalive` | 1 | In fullscreen, keeps the game running when it loses focus (alt-tab) instead of letting the engine shut down and exit. Read at startup. |
 | `avp2m_mousemap` | 1 | Maps Windows mouse positions (menu clicks and hover) from the scaled fullscreen image back to game pixels. Read at startup. |

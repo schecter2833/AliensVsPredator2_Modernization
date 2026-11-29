@@ -168,6 +168,7 @@ typedef struct RTexture {
 static RTexture *g_textures;
 static int g_gen_mips = 1;   /* cvar avp2m_genmips: complete short mip chains of 32-bit textures */
 static int g_twin_cull = 1;
+static int g_mdl_cull = 1;    /* cvar avp2m_mdlcull: cull back faces of all model pieces like stock (0: twins only) */
 static int g_level_frame;     /* a level scene (draw mode 1) was rendered since the last present */
 static int g_menu_zoom = -1;  /* cvar avp2m_menuzoom: scale the game's 640x480 menus to the window height */  /* cvar avp2m_twincull: 0 off, 1 cull CCW-wound (stock D3DCULL_CCW), 2 cull CW-wound */
 
@@ -1848,6 +1849,7 @@ static void build_world(RenderContext *rc)
     g_shadow_first = cvar_int("avp2m_shadowfirst", 0);
     g_gen_mips = cvar_int("avp2m_genmips", 1);
     g_twin_cull = cvar_int("avp2m_twincull", 1);
+    g_mdl_cull = cvar_int("avp2m_mdlcull", 1);
     {   /* LightSaturate is the stock renderer's own console variable; same name, same default */
         const char *ls = cvar_string("LightSaturate");
         float v = (ls && *ls) ? (float)atof(ls) : 1.0f;
@@ -2834,6 +2836,28 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                      tex ? "ok" : "none", (unsigned long)nzero, (unsigned long)nbad,
                      (int)mn[0], (int)mx[0], (int)mn[1], (int)mx[1], (int)mn[2], (int)mx[2]);
             }
+            if (pdiag) {   /* diagnostics: weight sums and node use of this piece */
+                uint32_t q4, noff = 0, maxw = 0, nodes_used[4] = { 0, 0, 0, 0 };
+                float smin = 1e9f, smax = -1e9f;
+                for (q4 = 0; q4 < nverts; q4++) {
+                    const uint8_t *v = verts + q4 * 0x20, *w = RDPTR(v, 0);
+                    uint32_t nw = *(const uint16_t *)(v + 4), k;
+                    float s = 0;
+                    if (nw > 32 || !readable(w, nw * 0x14)) continue;
+                    if (nw > maxw) maxw = nw;
+                    for (k = 0; k < nw; k++) {
+                        uint32_t nd = *(const uint32_t *)(w + k * 0x14 + 0x10);
+                        s += ((const float *)(w + k * 0x14))[3];
+                        if (nd < 128) nodes_used[nd >> 5] |= 1u << (nd & 31);
+                    }
+                    if (s < smin) smin = s;
+                    if (s > smax) smax = s;
+                    if (s < 0.99f || s > 1.01f) noff++;
+                }
+                rlog("  piece %lu weights: sum %d..%d (x1000), %lu off, up to %lu per vertex, nodes %08lx%08lx%08lx%08lx",
+                     (unsigned long)pi, (int)(smin * 1000), (int)(smax * 1000), (unsigned long)noff, (unsigned long)maxw,
+                     (unsigned long)nodes_used[3], (unsigned long)nodes_used[2], (unsigned long)nodes_used[1], (unsigned long)nodes_used[0]);
+            }
             if (pdiag) {   /* diagnostics: is this piece a copy of an earlier one (same vertex count and positions)? */
                 static const uint8_t *pv[64]; static uint32_t pn[64], pt[64];
                 uint32_t q;
@@ -2888,6 +2912,14 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                     }
                     if (k3 == nverts) { pcull = g_twin_cull; break; }
                 }
+            }
+            if (g_mdl_cull) {
+                /* Stock draws models with back faces culled (it hides the inside of the eyelids and eye sockets
+                   of the menu marine, and the inside of the alien's teeth). A mirrored object matrix (negative
+                   determinant) reverses the winding, so cull the other side there. */
+                float det = om[0] * (om[5] * om[10] - om[6] * om[9]) - om[1] * (om[4] * om[10] - om[6] * om[8]) +
+                            om[2] * (om[4] * om[9] - om[5] * om[8]);
+                pcull = det < 0 ? 2 : 1;
             }
             list[nd].tex = tex;
             list[nd].env = penv;
