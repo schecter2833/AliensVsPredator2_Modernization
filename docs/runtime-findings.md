@@ -288,3 +288,9 @@ We now do the same with a sphere map from the view-space normal (`ps_mse`: lit s
 The menu alien (`SP_DRONE.ABC`) has no environment map: there's no flag 0x08 and no linked texture. Its pieces 10 and 11 repeat pieces 6 and 7 with identical positions, reversed winding and texture coordinates 0.34 apart. They are the inside faces of the teeth.
 
 Drawn double-sided, the inside copy lands on the same depth, wins as the later draw, and rounding makes the two trade pixels: dark, flickering teeth. The stock renderer culls back faces (`D3DCULL_CCW`) on that path. Pieces with such a twin now get back-face culling (`avp2m_twincull`).
+
+## Any resolution / aspect ratio
+
+The master-server-patched games handle widescreen themselves at native resolution: FOV and HUD layout. At the window's own size, the renderer's Hor+ and HUD-edge code does nothing (`g_tw == g_w`, `g_xoff == 0`). What the game doesn't do is scale its menus: they are a 640×480 page in the middle of any larger resolution (see the 1920×1440 stock screenshots).
+
+On frames with no level scene (draw mode 1), and at 960×720 and up, the renderer presents that centred page scaled to the window height. The cursor mapping uses the same transform (`g_disp_*`), so menu clicks land. This is `avp2m_menuzoom`.

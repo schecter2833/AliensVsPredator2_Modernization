@@ -167,7 +167,9 @@ typedef struct RTexture {
 } RTexture;
 static RTexture *g_textures;
 static int g_gen_mips = 1;   /* cvar avp2m_genmips: complete short mip chains of 32-bit textures */
-static int g_twin_cull = 1;  /* cvar avp2m_twincull: 0 off, 1 cull CCW-wound (stock D3DCULL_CCW), 2 cull CW-wound */
+static int g_twin_cull = 1;
+static int g_level_frame;     /* a level scene (draw mode 1) was rendered since the last present */
+static int g_menu_zoom = -1;  /* cvar avp2m_menuzoom: scale the game's 640x480 menus to the window height */  /* cvar avp2m_twincull: 0 off, 1 cull CCW-wound (stock D3DCULL_CCW), 2 cull CW-wound */
 
 typedef struct DrawBatch { RTexture *tex; void *shared; int lmpage; int bsp; UINT first, count; int trans; int tool; } DrawBatch;
 
@@ -3773,6 +3775,7 @@ static void render_world(const uint8_t *sd)
         if (!rc || rc != g_cur_ctx) return;
         if (!rc->built) build_world(rc);
         if (!rc->vb) return;
+        g_level_frame = 1;
     } else if (RD32(sd, SD_DRAWMODE) == 2) {
         rc = NULL;                     /* object list only (menus) */
     } else {
@@ -4683,6 +4686,31 @@ static void present_frame(void)
 
     flush_hud();
     g_hud_frame = 0;
+    {
+        static DWORD zl;
+        DWORD nowz = GetTickCount();
+        if (g_menu_zoom < 0 || nowz - zl > 2000) { g_menu_zoom = cvar_int("avp2m_menuzoom", 1); zl = nowz; }
+    }
+    if (g_menu_zoom && !g_level_frame && g_w >= 960 && g_h >= 720) {
+        /* Menus and loading screens: the game (and the master server patches) draws them as a 640x480 page in
+           the middle of any larger resolution. Scale that page to the window height, like a 640x480 game. */
+        float mx = (float)((g_w - 640) / 2), my = (float)((g_h - 480) / 2);
+        sx = (float)g_bb_w / 640.0f;
+        sy = (float)g_bb_h / 480.0f;
+        s = sx < sy ? sx : sy;
+        dw = 640.0f * s;
+        dh = 480.0f * s;
+        x0 = ((float)g_bb_w - dw) * 0.5f;
+        y0 = ((float)g_bb_h - dh) * 0.5f;
+        g_disp_x0 = x0 - mx * s;
+        g_disp_y0 = y0 - my * s;
+        g_disp_s = s;
+        bind_pipeline(g_bb_rtv, (float)g_bb_w, (float)g_bb_h, g_samp_linear);
+        ID3D11DeviceContext_ClearRenderTargetView(g_ctx, g_bb_rtv, black);
+        push_quad(g_rt_srv, OPT2D_SOLID, x0, y0, x0 + dw, y0 + dh,
+                  ((float)g_xoff + mx) / (float)g_tw, my / (float)g_h,
+                  ((float)g_xoff + mx + 640.0f) / (float)g_tw, (my + 480.0f) / (float)g_h, 0xFFFFFFFFu);
+    } else {
     /* Scale the game image to the window, preserving aspect ratio. */
     sx = (float)g_bb_w / (float)g_tw;
     sy = (float)g_bb_h / (float)g_h;
@@ -4699,6 +4727,8 @@ static void present_frame(void)
                   (s == 1.0f) ? g_samp_point : g_samp_linear);
     ID3D11DeviceContext_ClearRenderTargetView(g_ctx, g_bb_rtv, black);
     push_quad(g_rt_srv, OPT2D_SOLID, x0, y0, x0 + dw, y0 + dh, 0, 0, 1, 1, 0xFFFFFFFFu);
+    }
+    g_level_frame = 0;
     flush_batch();
     ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &none);
 
