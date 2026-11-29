@@ -3616,8 +3616,21 @@ static void update_world_models(RenderContext *rc)
         rc->wmvis[b] = 1;
         {   /* diagnostics: which BSPs have a visible world-model object, with its flags */
             static int nwl;
-            if (nwl < 60 && logged < 1) { nwl++; rlog("  wm obj %p bsp %lu flags %08lx flags2 %08lx", (const void *)o, (unsigned long)b,
-                                                       (unsigned long)RD32(o, OBJ_FLAGS), (unsigned long)RD32(o, OBJ_FLAGS + 4)); }
+            static const RenderContext *wrc;
+            if (wrc != rc) { wrc = rc; nwl = 0; }
+            if (nwl < 80) {
+                const float *op = (const float *)(o + OBJ_POS), *oq = (const float *)(o + 0x9C), *xf = (const float *)(o + WM_XF);
+                char nm[33]; int q2;
+                for (q2 = 0; q2 < 32 && bsp[4 + q2] >= 32 && bsp[4 + q2] < 127; q2++) nm[q2] = (char)bsp[4 + q2];
+                nm[q2] = 0;
+                nwl++;
+                rlog("  wm obj %p bsp %lu '%s' flags %08lx flags2 %08lx pos %d,%d,%d rot x1000 %d,%d,%d,%d xf t %d,%d,%d diag x1000 %d,%d,%d",
+                     (const void *)o, (unsigned long)b, nm, (unsigned long)RD32(o, OBJ_FLAGS), (unsigned long)RD32(o, OBJ_FLAGS + 4),
+                     (int)op[0], (int)op[1], (int)op[2], (int)(oq[0] * 1000), (int)(oq[1] * 1000), (int)(oq[2] * 1000), (int)(oq[3] * 1000),
+                     (int)xf[3], (int)xf[7], (int)xf[11], (int)(xf[0] * 1000), (int)(xf[5] * 1000), (int)(xf[10] * 1000));
+                if (nwl <= 3) rlog_dump("  wm obj", o + 0x180, 0x80);
+                if (nwl <= 3) rlog_dump("  wm bsp", bsp, 0x100);
+            }
         }
         m = (const float *)(o + WM_XF);
         if (m[0] != 1 || m[5] != 1 || m[10] != 1 || m[1] != 0 || m[2] != 0 || m[4] != 0 ||
