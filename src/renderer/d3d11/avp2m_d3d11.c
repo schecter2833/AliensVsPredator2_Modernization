@@ -2050,6 +2050,27 @@ static void build_world(RenderContext *rc)
                     for (q2 = 0; q2 < 32 && bsp[4 + q2] >= 32 && bsp[4 + q2] < 127; q2++) nm[q2] = (char)bsp[4 + q2];
                     nm[q2] = 0;
                     nprobe++;
+                    if ((sflags & SURF_LIGHTMAP) && readable(poly, 0x50)) {   /* lightmap coordinates of this polygon */
+                        uint32_t lw2 = poly[0x4C], lh2 = poly[0x4D], ax2 = ((uint32_t)*(const uint16_t *)(poly + 0x14) >> 11) & 7, q7;
+                        float P2[3], Q2[3], umin = 1e9f, umax = -1e9f, vmin = 1e9f, vmax = -1e9f;
+                        const float *O2 = (const float *)(poly + 0x38);
+                        if (ax2 < 6) {
+                            cross3(k_lm_ref[ax2], plane, P2);
+                            cross3(plane, P2, Q2);
+                            for (q7 = 0; q7 < nv; q7++) {
+                                const float *pq = (const float *)RDPTR(vlist, q7 * 0x18);
+                                float d0, d1, d2, tu, tv;
+                                if (!readable(pq, 12)) break;
+                                d0 = pq[0] - O2[0]; d1 = pq[1] - O2[1]; d2 = pq[2] - O2[2];
+                                tu = (d0 * P2[0] + d1 * P2[1] + d2 * P2[2]) / grid;
+                                tv = (d0 * Q2[0] + d1 * Q2[1] + d2 * Q2[2]) / grid;
+                                if (tu < umin) umin = tu; if (tu > umax) umax = tu;
+                                if (tv < vmin) vmin = tv; if (tv > vmax) vmax = tv;
+                            }
+                            rlog("probe lm: %lux%lu axis %lu O %d,%d,%d u %d..%d v %d..%d (x10)", (unsigned long)lw2, (unsigned long)lh2,
+                                 (unsigned long)ax2, (int)O2[0], (int)O2[1], (int)O2[2], (int)(umin * 10), (int)(umax * 10), (int)(vmin * 10), (int)(vmax * 10));
+                        }
+                    }
                     rlog("probe: bsp %lu '%s' info %08lx poly at %d,%d,%d normal x100 %d,%d,%d nv %lu flags %08lx tex %p %lux%lu fmt %lu mean %06lx cut50 %lu%%%s",
                          (unsigned long)b, nm, (unsigned long)RD32(bsp, 0x48), (int)cx, (int)cy, (int)cz,
                          (int)(plane[0] * 100), (int)(plane[1] * 100), (int)(plane[2] * 100), (unsigned long)nv,
