@@ -1193,6 +1193,19 @@ static RTexture *create_texture(void *shared)
         if (fmt == 3) {
             for (y = 0; y < h; y++) for (x = 0; x < w; x++, ntot++)
                 if (d0[y * init[0].SysMemPitch + x * 4 + 3] <= rt->aref) ncut++;
+        } else if (fmt == 6) {   /* DXT5: two endpoints and 3-bit indices */
+            for (y = 0; y < (h + 3) / 4; y++) for (x = 0; x < (w + 3) / 4; x++) {
+                const uint8_t *blk = d0 + y * init[0].SysMemPitch + x * 16;
+                uint32_t a0 = blk[0], a1 = blk[1], pal[8], k5;
+                uint64_t bits = 0;
+                int t;
+                pal[0] = a0; pal[1] = a1;
+                if (a0 > a1) for (k5 = 1; k5 < 7; k5++) pal[k5 + 1] = ((7 - k5) * a0 + k5 * a1) / 7;
+                else { for (k5 = 1; k5 < 5; k5++) pal[k5 + 1] = ((5 - k5) * a0 + k5 * a1) / 5; pal[6] = 0; pal[7] = 255; }
+                for (t = 0; t < 6; t++) bits |= (uint64_t)blk[2 + t] << (8 * t);
+                for (t = 0; t < 16; t++, ntot++)
+                    if (pal[(bits >> (3 * t)) & 7] <= rt->aref) ncut++;
+            }
         } else if (fmt == 5 || fmt == 4) {
             for (y = 0; y < (h + 3) / 4; y++) for (x = 0; x < (w + 3) / 4; x++) {
                 const uint8_t *blk = d0 + y * init[0].SysMemPitch + x * (fmt == 4 ? 8 : 16);
@@ -2650,6 +2663,15 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                 xform34(om, n1, wp1);
                 wp0[0] = om[3]; wp0[1] = om[7]; wp0[2] = om[11];
                 last_ds = now;
+                {
+                    float d[3] = { wp1[0] - campos[0], wp1[1] - campos[1], wp1[2] - campos[2] };
+                    float vx = d[0] * cr[0] + d[1] * cr[1] + d[2] * cr[2], vy = d[0] * cu[0] + d[1] * cu[1] + d[2] * cu[2];
+                    float vz = d[0] * cf[0] + d[1] * cf[1] + d[2] * cf[2];
+                    rlog("dropship view space x %d y %d z %d (x/z %d%%, y/z %d%%), hidden %08lx, pieces %lu, scale x100 %d,%d,%d",
+                         (int)vx, (int)vy, (int)vz, vz > 1 ? (int)(vx / vz * 100) : -999, vz > 1 ? (int)(vy / vz * 100) : -999,
+                         (unsigned long)(readable(o, 0x264) ? RD32(o, g_model_off == 0x1FC ? 0x260 : 0x24C) : 0), (unsigned long)npieces, (int)(((const float *)(o + 0xAC))[0] * 100),
+                         (int)(((const float *)(o + 0xAC))[1] * 100), (int)(((const float *)(o + 0xAC))[2] * 100));
+                }
                 rlog("dropship %p (%s): pos %d,%d,%d flags %08lx alpha %d, node 1 at %d,%d,%d (origin %d,%d,%d) cam %d,%d,%d",
                      (const void *)o, fn, (int)op[0], (int)op[1], (int)op[2], (unsigned long)RD32(o, OBJ_FLAGS), o[0x97],
                      (int)wp1[0], (int)wp1[1], (int)wp1[2],
@@ -3069,7 +3091,8 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
            alpha (Eisenberg's head, the Predator's shoulder cannon) stay; ps3d's 0.5 cut those away */
         ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_ms ? g_ps_ms : g_ps3d, NULL, 0);
         ID3D11DeviceContext_PSSetSamplers(g_ctx, 0, 2, ss);
-        ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_on, 0);
+        /* avp2m_mdlnodepth 1 (diagnostics): models ignore the depth buffer, to tell hidden from not drawn */
+        ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, cvar_int("avp2m_mdlnodepth", 0) ? g_ds_off : g_ds_on, 0);
         ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
         ID3D11DeviceContext_RSSetState(g_ctx, g_rast);
     }
