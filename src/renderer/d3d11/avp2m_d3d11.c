@@ -5102,7 +5102,10 @@ __declspec(dllexport) RenderMode *__cdecl GetSupportedModes(void)
     IDXGIAdapter *a = NULL;
     IDXGIOutput *o = NULL;
     char desc[128] = "Direct3D 11";
-    static const uint32_t classic[][2] = { { 640, 480 }, { 800, 600 }, { 1024, 768 } };
+    /* 4:3 sizes are always offered: the image is scaled into the window, the monitor's mode never changes,
+       and a 4:3 game resolution keeps the classic HUD layout (1920x1440 matches a 1440-line display) */
+    static const uint32_t classic[][2] = { { 640, 480 }, { 800, 600 }, { 1024, 768 }, { 1280, 960 },
+                                           { 1440, 1080 }, { 1600, 1200 }, { 1920, 1440 }, { 2880, 2160 } };
     int i;
 
     if (SUCCEEDED(CreateDXGIFactory(&IID_IDXGIFactory, (void **)&f)) &&
@@ -5131,7 +5134,7 @@ __declspec(dllexport) RenderMode *__cdecl GetSupportedModes(void)
         IDXGIAdapter_Release(a);
     }
     if (f) IDXGIFactory_Release(f);
-    for (i = 0; i < 3; i++) add_mode(&head, classic[i][0], classic[i][1], desc);
+    for (i = 0; i < (int)(sizeof classic / sizeof classic[0]); i++) add_mode(&head, classic[i][0], classic[i][1], desc);
     return head;
 }
 

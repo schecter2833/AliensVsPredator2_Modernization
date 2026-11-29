@@ -272,3 +272,9 @@ The swap log showed that in a1s1's facehugger room the VisBSP copy has the same 
 DTX command strings seen so far: "rkey 0 0 0;alpharef 128;". These are colour-keyed textures cut at 128, which is what the alien's teeth need.
 
 32-bit textures that arrive with a short mip chain get the remaining levels built with a box filter (`avp2m_genmips`). The menu alien head shimmered as it moved.
+
+## Render resolution (menu teeth)
+
+The test copies ran the game at 800×600 (AVP2) and 640×480 (PH), scaled up to a 3440×1440 window. The reference screenshots from the patched stock game are 1920×1440. At 800×600 the alien menu head's small alpha-tested teeth (AlphaRef 128) are a few pixels wide, so their edges crawl from frame to frame as the head animates.
+
+The mode list now always includes the 4:3 sizes 1280×960, 1440×1080, 1600×1200, 1920×1440 and 2880×2160, since the image is scaled into the window and the monitor mode never changes. The test copies use 1920×1440.
