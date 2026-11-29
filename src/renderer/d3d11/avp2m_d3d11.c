@@ -4142,6 +4142,15 @@ static void render_world(const uint8_t *sd)
            tall), which stretched the menu characters vertically. Derive the vertical scale from the
            horizontal one and the viewport shape. avp2m_squarepx: 0 off, 1 menu scenes (default), 2 all. */
         int sq = cvar_int("avp2m_squarepx", 1);
+        if (rc) {   /* diagnostics: level scene FOV, each time it changes */
+            static float lx, ly; static int nl;
+            if ((fabsf(lx - xfov) > 0.001f || fabsf(ly - yfov) > 0.001f) && nl < 40) {
+                nl++; lx = xfov; ly = yfov;
+                rlog("level fov: x %d y %d mrad, viewport %dx%d at %d,%d, square pixels would be y %d", (int)(xfov * 1000), (int)(yfov * 1000),
+                     (int)vp.Width, (int)vp.Height, (int)vp.TopLeftX, (int)vp.TopLeftY,
+                     (int)(atan(tan(xfov * 0.5) * (double)vp.Height / (double)vp.Width) * 2000.0));
+            }
+        }
         float want = (float)atan(tan(xfov * 0.5) * (double)vp.Height / (double)vp.Width) * 2.0f;
         static int sqlog;
         if (sq >= 2 || (sq == 1 && !rc)) {
