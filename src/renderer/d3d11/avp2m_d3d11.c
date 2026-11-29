@@ -1885,6 +1885,9 @@ static void build_world(RenderContext *rc)
 {
     const uint8_t *world = (const uint8_t *)rc->world;
     const uint8_t *list;
+    float probe_x = (float)cvar_int("avp2m_probex", 0), probe_y = (float)cvar_int("avp2m_probey", 0),
+          probe_z = (float)cvar_int("avp2m_probez", 0), probe_r = (float)cvar_int("avp2m_prober", 0);
+    uint32_t nprobe = 0;
     uint32_t nbsp, b, total_polys = 0, skipped = 0, hidden = 0, untextured = 0, visdup = 0, visdraw = 0, viscov = 0, visborrow = 0, vistexdiff = 0, flatuv[3] = { 0, 0, 0 };
     int draw_untextured = cvar_int("avp2m_untextured", 0);   /* 1: draw texture-less surfaces white */
     g_shadow_lm = cvar_int("avp2m_shadowlm", 3);
@@ -2003,6 +2006,30 @@ static void build_world(RenderContext *rc)
                     uint32_t z;
                     for (z = 0; z < nflt[q] && flt[q][z] != t0; z++) ;
                     if (z == nflt[q] && z < 4 && t0) flt[q][nflt[q]++] = t0;
+                }
+            }
+            if (probe_r > 0) {   /* diagnostics (avp2m_probex/y/z/r): every polygon near a point, and its fate */
+                const float *pp0 = (const float *)RDPTR(vlist, 0);
+                float cx = 0, cy = 0, cz = 0;
+                uint32_t q6;
+                for (q6 = 0; q6 < nv; q6++) {
+                    const float *pq = (const float *)RDPTR(vlist, q6 * 0x18);
+                    if (!readable(pq, 12)) break;
+                    cx += pq[0]; cy += pq[1]; cz += pq[2];
+                }
+                cx /= nv; cy /= nv; cz /= nv;
+                (void)pp0;
+                if (fabsf(cx - probe_x) < probe_r && fabsf(cy - probe_y) < probe_r && fabsf(cz - probe_z) < probe_r && nprobe < 400) {
+                    RTexture *tq = get_texture((void *)(uintptr_t)RD32(surface, 0x2C));
+                    char nm[33]; int q2;
+                    for (q2 = 0; q2 < 32 && bsp[4 + q2] >= 32 && bsp[4 + q2] < 127; q2++) nm[q2] = (char)bsp[4 + q2];
+                    nm[q2] = 0;
+                    nprobe++;
+                    rlog("probe: bsp %lu '%s' info %08lx poly at %d,%d,%d normal x100 %d,%d,%d nv %lu flags %08lx tex %p %lux%lu%s",
+                         (unsigned long)b, nm, (unsigned long)RD32(bsp, 0x48), (int)cx, (int)cy, (int)cz,
+                         (int)(plane[0] * 100), (int)(plane[1] * 100), (int)(plane[2] * 100), (unsigned long)nv,
+                         (unsigned long)sflags, (void *)tq, tq ? (unsigned long)tq->w : 0ul, tq ? (unsigned long)tq->h : 0ul,
+                         (sflags & SURF_SKY) ? " SKY-skipped" : (sflags & SURF_INVISIBLE) ? " INVISIBLE-skipped" : "");
                 }
             }
             if (sflags & (SURF_INVISIBLE | SURF_SKY)) { hidden++; continue; }
