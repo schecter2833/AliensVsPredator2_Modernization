@@ -362,3 +362,14 @@ build pose: bounding box at +0xC4 / +0xD0 and original position at +0xE8
 renderer now builds `v' = pos + R(rot) * (v - orig)` from the object's
 position (+0x194 region, OBJ_POS) and rotation (+0x9C) when +0x1F8 is
 identity (`avp2m_wmpose 1`).
+
+## a_open: the landing pad is one big TranslucentWorldModel
+
+The alien intro (`Worlds/SinglePlayer/a_open.DAT` in ALIEN.REZ) has a
+TranslucentWorldModel `final_pad`: Pos -6920,12500,23552 (unchanged at
+runtime), Visible 1, Alpha 1.0. Its WorldBsp header in the .dat gives about
+459 polygons, 7 textures (`dk_Wall36`, `c_conc1a`, `hazard9`, `dk_Wall32`,
+`dk_Wall30`, ...), bounding box -9728,12240,21713 .. -4112,12760,25390 and
+translation = Pos. So the pit walls seen in stock (up to y 12760) belong to
+`final_pad`; the renderer drew only its low rim. `avp2m_probebsp <name>` logs
+every polygon of a named BSP with its flags and texture.

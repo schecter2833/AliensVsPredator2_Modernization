@@ -1888,6 +1888,11 @@ static void build_world(RenderContext *rc)
     float probe_x = (float)cvar_int("avp2m_probex", 0), probe_y = (float)cvar_int("avp2m_probey", 0),
           probe_z = (float)cvar_int("avp2m_probez", 0), probe_r = (float)cvar_int("avp2m_prober", 0);
     uint32_t nprobe = 0;
+    char probe_name[40] = { 0 };
+    {
+        const char *pn = cvar_string("avp2m_probebsp");
+        if (pn) { strncpy(probe_name, pn, sizeof probe_name - 1); }
+    }
     uint32_t nbsp, b, total_polys = 0, skipped = 0, hidden = 0, untextured = 0, visdup = 0, visdraw = 0, viscov = 0, visborrow = 0, vistexdiff = 0, flatuv[3] = { 0, 0, 0 };
     int draw_untextured = cvar_int("avp2m_untextured", 0);   /* 1: draw texture-less surfaces white */
     g_shadow_lm = cvar_int("avp2m_shadowlm", 3);
@@ -2008,7 +2013,7 @@ static void build_world(RenderContext *rc)
                     if (z == nflt[q] && z < 4 && t0) flt[q][nflt[q]++] = t0;
                 }
             }
-            if (probe_r > 0) {   /* diagnostics (avp2m_probex/y/z/r): every polygon near a point, and its fate */
+            if (probe_r > 0 || probe_name[0]) {   /* diagnostics (avp2m_probex/y/z/r, avp2m_probebsp): every polygon near a point, and its fate */
                 const float *pp0 = (const float *)RDPTR(vlist, 0);
                 float cx = 0, cy = 0, cz = 0;
                 uint32_t q6;
@@ -2019,8 +2024,9 @@ static void build_world(RenderContext *rc)
                 }
                 cx /= nv; cy /= nv; cz /= nv;
                 (void)pp0;
-                if (fabsf(cx - probe_x) < probe_r && fabsf(cy - probe_y) < probe_r && fabsf(cz - probe_z) < probe_r && nprobe < 3000 &&
-                    strncmp((const char *)bsp + 4, "AIVolume", 8) != 0) {
+                if (nprobe < 3000 && ((probe_name[0] && strncmp((const char *)bsp + 4, probe_name, strlen(probe_name)) == 0) ||
+                    (probe_r > 0 && fabsf(cx - probe_x) < probe_r && fabsf(cy - probe_y) < probe_r && fabsf(cz - probe_z) < probe_r &&
+                     strncmp((const char *)bsp + 4, "AIVolume", 8) != 0))) {
                     RTexture *tq = get_texture((void *)(uintptr_t)RD32(surface, 0x2C));
                     char nm[33]; int q2;
                     for (q2 = 0; q2 < 32 && bsp[4 + q2] >= 32 && bsp[4 + q2] < 127; q2++) nm[q2] = (char)bsp[4 + q2];
@@ -3711,8 +3717,13 @@ static void update_world_models(RenderContext *rc)
             const float *bmin = (const float *)(bsp + 0xC4), *bmax = (const float *)(bsp + 0xD0), *orig = (const float *)(bsp + 0xE8);
             const float *pos = (const float *)(o + OBJ_POS);
             int k, inside = 1;
+            /* +0xE8 is the world model's translation when it was built; it need not lie inside its geometry
+               (final_pad: the lift's geometry sits at 12240-12304 while its object starts higher). Only reject
+               values that are clearly not positions. */
+            (void)bmin; (void)bmax;
+            if (orig[0] == 0 && orig[1] == 0 && orig[2] == 0) inside = 0;   /* unset */
             for (k = 0; k < 3; k++)
-                if (!(orig[k] >= bmin[k] - 1.0f && orig[k] <= bmax[k] + 1.0f) || !(bmin[k] <= bmax[k])) inside = 0;
+                if (!(orig[k] == orig[k]) || fabsf(orig[k]) > 1e6f || fabsf(pos[k] - orig[k]) > 20000.0f) inside = 0;
             if (inside) {
                 float r[3], u[3], f[3], *w = g_wm_xf[b];
                 quat_basis((const float *)(o + 0x9C), r, u, f);
