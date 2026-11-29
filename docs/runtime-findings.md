@@ -316,3 +316,21 @@ faces of the menu Marine's eyelid and eye-socket pieces over his face (a
 hard-edged patch around the eyes and a "pushed in" look). The renderer now
 culls back faces of every model piece (`avp2m_mdlcull 1`), and the other side
 when the object matrix is mirrored.
+
+## Vertex weight offsets are stored pre-multiplied by their weight
+
+ABC v12 `Pieces` vertices: `u16 nweights, u16 replacement`, then weights
+`{u32 node, float offset[3], float weight}`, then bind position and normal.
+For vertices with one weight of 1.0 the offset is the node-space position.
+For split vertices (the menu Marine's eyelids are 0.5 head + 0.5 eyelid; one
+cheek vertex has a single weight of 0.8), the stored offset is the node-space
+position *times the weight*. The bind position is reproduced exactly
+(max error 1e-6 over all 573 vertices of `sp_marine.abc`) by
+
+    pos = sum(R_i * offset_i + w_i * T_i) / sum(w_i)
+
+with `R_i`, `T_i` the rotation and translation of node i. The renderer had
+used `sum(w_i * (M_i * offset_i))`, which pulled split vertices toward their
+nodes (the eyelids stuck out of the face as a band, and the cheek was dented).
+The engine's in-memory weights keep the same layout. `tools/abc_pieces.py`
+parses the section.

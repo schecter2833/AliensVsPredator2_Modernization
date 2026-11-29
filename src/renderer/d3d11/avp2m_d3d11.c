@@ -2722,6 +2722,17 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                 pdm[npdm++] = m;
                 pdiag = 1;
                 rlog("pieces of %s (object %p, %lu nodes):", (fn[0] >= 0x20 && fn[0] <= 0x7E) ? fn : "?", (const void *)o, (unsigned long)nnodes);
+                {
+                    uint32_t ni;
+                    for (ni = 0; ni < nnodes && ni < 64; ni++) {
+                        const float *nm = nodes + ni * 16;
+                        rlog("  node %lu: x100 [%d %d %d %d] [%d %d %d %d] [%d %d %d %d] [%d %d %d %d]", (unsigned long)ni,
+                             (int)(nm[0] * 100), (int)(nm[1] * 100), (int)(nm[2] * 100), (int)(nm[3] * 100),
+                             (int)(nm[4] * 100), (int)(nm[5] * 100), (int)(nm[6] * 100), (int)(nm[7] * 100),
+                             (int)(nm[8] * 100), (int)(nm[9] * 100), (int)(nm[10] * 100), (int)(nm[11] * 100),
+                             (int)(nm[12] * 100), (int)(nm[13] * 100), (int)(nm[14] * 100), (int)(nm[15] * 100));
+                    }
+                }
             }
         }
         for (pi = 0; pi < npieces; pi++) {
@@ -2763,9 +2774,17 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                     uint32_t node = *(const uint32_t *)(w + k * 0x14 + 0x10);
                     float t[3], tn[3];
                     if (node >= nnodes) continue;
-                    xform34(nodes + node * 16, ww, t);
+                    /* The offsets are stored already multiplied by their weight (sp_marine.abc: a vertex split
+                       0.5/0.5 between head and eyelid has offsets half its node-space position), so rotate
+                       the offset as is and weight only the node's translation. Checked against the bind
+                       pose of every vertex of sp_marine.abc (max error 1e-6). */
+                    {
+                        const float *nm = nodes + node * 16;
+                        rot33(nm, ww, t);
+                        t[0] += nm[3] * ww[3]; t[1] += nm[7] * ww[3]; t[2] += nm[11] * ww[3];
+                    }
                     rot33(nodes + node * 16, (const float *)(v + 0x14), tn);
-                    acc[0] += t[0] * ww[3]; acc[1] += t[1] * ww[3]; acc[2] += t[2] * ww[3];
+                    acc[0] += t[0]; acc[1] += t[1]; acc[2] += t[2];
                     nrm[0] += tn[0] * ww[3]; nrm[1] += tn[1] * ww[3]; nrm[2] += tn[2] * ww[3];
                     wsum += ww[3];
                 }
@@ -2773,7 +2792,9 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                  * times, e.g. head node x6 at 1.0 each; a plain sum pushes those vertices out
                  * along their bone (the stretched head spikes the stock renderer also shows).
                  * Normalising by the weight total puts them back where the artist placed them. */
-                if (g_skin_normalize && wsum > 0.001f && (wsum < 0.99f || wsum > 1.01f)) {
+                /* With weight-scaled offsets the position is sum(R*o + w*T) / sum(w): that also reproduces the
+                 * vertices whose weights add up to 0.8 or 0.9 (the menu marine's cheek) exactly. */
+                if (g_skin_normalize && wsum > 0.001f && (wsum < 0.9999f || wsum > 1.0001f)) {
                     float inv = 1.0f / wsum;
                     for (k = 0; k < 3; k++) { acc[k] *= inv; nrm[k] *= inv; }
                 }
@@ -2853,6 +2874,34 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                     if (s < smin) smin = s;
                     if (s > smax) smax = s;
                     if (s < 0.99f || s > 1.01f) noff++;
+                }
+                {   /* do the weights of one vertex agree on where it is? (they should, unless a node's transform
+                       is not in the space the offsets were written for) */
+                    float worst = 0; uint32_t wv = 0, wn[2] = { 0, 0 };
+                    for (q4 = 0; q4 < nverts; q4++) {
+                        const uint8_t *v = verts + q4 * 0x20, *w = RDPTR(v, 0);
+                        uint32_t nw = *(const uint16_t *)(v + 4), k, k2;
+                        if (nw < 2 || nw > 32 || !readable(w, nw * 0x14)) continue;
+                        for (k = 0; k < nw; k++) for (k2 = k + 1; k2 < nw; k2++) {
+                            uint32_t n1 = *(const uint32_t *)(w + k * 0x14 + 0x10), n2 = *(const uint32_t *)(w + k2 * 0x14 + 0x10);
+                            float t1[3], t2[3], dd;
+                            if (n1 >= nnodes || n2 >= nnodes) continue;
+                            {   /* node-space position = offset / weight */
+                                const float *o1 = (const float *)(w + k * 0x14), *o2 = (const float *)(w + k2 * 0x14);
+                                float a1[3], a2[3];
+                                int c4;
+                                if (o1[3] < 1e-4f || o2[3] < 1e-4f) continue;
+                                for (c4 = 0; c4 < 3; c4++) { a1[c4] = o1[c4] / o1[3]; a2[c4] = o2[c4] / o2[3]; }
+                                xform34(nodes + n1 * 16, a1, t1);
+                                xform34(nodes + n2 * 16, a2, t2);
+                            }
+                            dd = fabsf(t1[0] - t2[0]) + fabsf(t1[1] - t2[1]) + fabsf(t1[2] - t2[2]);
+                            if (dd > worst) { worst = dd; wv = q4; wn[0] = n1; wn[1] = n2; }
+                        }
+                    }
+                    if (worst > 0)
+                        rlog("  piece %lu weights disagree by up to %d (x100) at vertex %lu (nodes %lu, %lu)", (unsigned long)pi,
+                             (int)(worst * 100), (unsigned long)wv, (unsigned long)wn[0], (unsigned long)wn[1]);
                 }
                 rlog("  piece %lu weights: sum %d..%d (x1000), %lu off, up to %lu per vertex, nodes %08lx%08lx%08lx%08lx",
                      (unsigned long)pi, (int)(smin * 1000), (int)(smax * 1000), (unsigned long)noff, (unsigned long)maxw,
