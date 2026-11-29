@@ -247,3 +247,9 @@ The stock decoder `FUN_10032503` alternates byte run lengths starting with the s
 `FUN_100338d0` blends the decoded masks of frames A and B by the blend byte. It then lights each texel with colour × mask × `table[63 × (1 − d²/r²)]`, where texels beyond the radius get nothing. The table, built by `FUN_100329d0`, holds min(1, i/63 × `LightSaturate`) × 65536, and `LightSaturate` is a console variable with default 1.0. There is no N·L term.
 
 These are now the defaults: `avp2m_shadowfirst 0` and `avp2m_shadowlm 3`. `LightSaturate` is read from the engine.
+
+## VisBSP duplicates (a1s1 flicker)
+
+Burst screenshots from a1s1, taken while the facehugger moves, showed large warm-lit wedges popping in and out over grey, unlit-looking floors and walls. That is z-fighting.
+
+Since the m6s1 fix, the renderer draws the level VisBSP. That BSP mostly repeats main-world (PhysicsBSP) surfaces without lightmaps (lightmap size 0×0), and only sometimes holds surfaces found nowhere else (m6s1's start room). The build now indexes main-world corners by rounded position and plane normal, and skips any VisBSP polygon with at least half its corners on main-world corners of the same plane. The log line "VisBSP mode 2: N drawn, M skipped" reports the result, and `avp2m_visbsp` 0/1/2 switches the behaviour.

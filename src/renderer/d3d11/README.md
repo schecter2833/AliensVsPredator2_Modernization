@@ -66,6 +66,7 @@ Console variables:
 | `avp2m_skypass` | 1 | 0 skips the sky pass (diagnostics). Read per frame. |
 | `avp2m_wmvis` | 1 | Draws world-model BSPs (doors, volumes) only while a visible object uses them; 0 draws all of them (diagnostics). Read live. |
 | `avp2m_wmstrict` | 1 | 0 also draws lit world models the engine did not report visible, unless an invisible object owns them (diagnostics; brings back trigger brushes). Read live. |
+| `avp2m_visbsp` | 2 | Level VisBSP: 0 never draw, 1 draw all of it, 2 skip polygons that duplicate main-world surfaces (same plane, at least half the corners shared). Read at level load. |
 | `avp2m_worldtrans` | 1 | Draws transparent-flagged level surfaces (surface flag 0x08: grates, glass, mist and grime overlays) alpha-blended after the solid world; 0 draws them solid with an alpha cut-off (old behaviour). Read at level load. |
 | `avp2m_keepalive` | 1 | In fullscreen, keeps the game running when it loses focus (alt-tab) instead of letting the engine shut down and exit. Read at startup. |
 | `avp2m_mousemap` | 1 | Maps Windows mouse positions (menu clicks and hover) from the scaled fullscreen image back to game pixels. Read at startup. |

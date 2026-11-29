@@ -1286,6 +1286,90 @@ static void shadow_light(const uint8_t *world, const uint8_t *poly, const uint8_
     }
 }
 
+/* VisBSP duplicates: in most levels the VisBSP repeats surfaces of the main (PhysicsBSP) world without
+ * lightmaps, and drawing both z-fights (a1s1: flickering unlit patches); in AVP2 m6s1 it also holds
+ * surfaces found nowhere else. A set of (vertex position, plane normal) keys from the main world lets
+ * the build skip VisBSP polygons whose corners mostly coincide with main-world corners on the same plane. */
+static int g_visbsp_mode = 2;
+static uint64_t *g_vkeys;
+static uint32_t g_vkey_cap;
+static uint64_t vkey(const float *p, const float *n)
+{
+    uint64_t k = 0;
+    int c;
+    for (c = 0; c < 3; c++) {
+        long q = lroundf(p[c]);
+        if (q < -32767) q = -32767;
+        if (q > 32767) q = 32767;
+        k = (k << 16) | (uint64_t)(uint16_t)(q + 32768);
+    }
+    for (c = 0; c < 3; c++) {
+        long q = lroundf((n[c] + 1.0f) * 15.0f);
+        k = k * 31u + (uint64_t)(q & 31);
+    }
+    return k | 1u;   /* never 0 (0 = empty slot) */
+}
+static void vkeys_add(uint64_t k)
+{
+    uint32_t h = (uint32_t)((k * 0x9E3779B97F4A7C15ull) >> 40) & (g_vkey_cap - 1);
+    while (g_vkeys[h] && g_vkeys[h] != k) h = (h + 1) & (g_vkey_cap - 1);
+    g_vkeys[h] = k;
+}
+static int vkeys_has(uint64_t k)
+{
+    uint32_t h = (uint32_t)((k * 0x9E3779B97F4A7C15ull) >> 40) & (g_vkey_cap - 1);
+    if (!g_vkeys) return 0;
+    while (g_vkeys[h]) { if (g_vkeys[h] == k) return 1; h = (h + 1) & (g_vkey_cap - 1); }
+    return 0;
+}
+static void vkeys_build(const uint8_t *list, uint32_t nbsp)
+{
+    uint32_t b, total = 0, pass;
+    free(g_vkeys); g_vkeys = NULL; g_vkey_cap = 0;
+    for (pass = 0; pass < 2; pass++) {
+        for (b = 0; b < nbsp; b++) {
+            const uint8_t *entry = RDPTR(list, b * 4), *bsp, *polies;
+            uint32_t np, pi;
+            if (!readable(entry, 8)) continue;
+            bsp = RDPTR(entry, 4);
+            if (!readable(bsp, 0xA8) || !(RD32(bsp, 0x48) & 0x10)) continue;   /* main world only */
+            polies = RDPTR(bsp, 0xA0);
+            np = RD32(bsp, 0xA4);
+            if (np > 2000000 || !readable(polies, np * 4)) continue;
+            for (pi = 0; pi < np; pi++) {
+                const uint8_t *poly = RDPTR(polies, pi * 4), *vlist;
+                const float *plane;
+                uint32_t nv, k;
+                if (!readable(poly, 0x58)) continue;
+                vlist = RDPTR(poly, 0x50);
+                nv = *(const uint16_t *)(poly + 0x54);
+                plane = (const float *)RDPTR(poly, 0x28);
+                if (nv < 3 || nv > 64 || !readable(vlist, nv * 0x18) || !readable(plane, 12)) continue;
+                for (k = 0; k < nv; k++) {
+                    const float *pp = (const float *)RDPTR(vlist + k * 0x18, 0);
+                    if (!readable(pp, 12)) continue;
+                    if (pass == 0) total++; else vkeys_add(vkey(pp, plane));
+                }
+            }
+        }
+        if (pass == 0) {
+            if (!total) return;
+            for (g_vkey_cap = 1024; g_vkey_cap < total * 2; g_vkey_cap *= 2) ;
+            g_vkeys = (uint64_t *)calloc(g_vkey_cap, sizeof *g_vkeys);
+            if (!g_vkeys) { g_vkey_cap = 0; return; }
+        }
+    }
+}
+static int visbsp_duplicate(const uint8_t *vlist, uint32_t nv, const float *plane)
+{
+    uint32_t k, hit = 0;
+    for (k = 0; k < nv; k++) {
+        const float *pp = (const float *)RDPTR(vlist + k * 0x18, 0);
+        if (readable(pp, 12) && vkeys_has(vkey(pp, plane))) hit++;
+    }
+    return hit * 2 >= nv;
+}
+
 /* Gather the poly's lightmap into out (w*h 0x00RRGGBB). Returns 1 if lit. */
 static int lm_gather(const uint8_t *world, const uint8_t *poly, uint32_t w, uint32_t h, uint32_t *out)
 {
@@ -1589,7 +1673,7 @@ static void build_world(RenderContext *rc)
 {
     const uint8_t *world = (const uint8_t *)rc->world;
     const uint8_t *list;
-    uint32_t nbsp, b, total_polys = 0, skipped = 0, hidden = 0, untextured = 0;
+    uint32_t nbsp, b, total_polys = 0, skipped = 0, hidden = 0, untextured = 0, visdup = 0, visdraw = 0;
     int draw_untextured = cvar_int("avp2m_untextured", 0);   /* 1: draw texture-less surfaces white */
     g_shadow_lm = cvar_int("avp2m_shadowlm", 3);
     g_world_trans = cvar_int("avp2m_worldtrans", 1);
@@ -1644,6 +1728,11 @@ static void build_world(RenderContext *rc)
     rc->wmown = (uint8_t *)calloc(nbsp ? nbsp : 1, 1);
     rc->wmlit = (uint8_t *)calloc(nbsp ? nbsp : 1, 1);
     rc->nbsps = (rc->bsps && rc->bsp_xf && rc->sky && rc->wm && rc->wmvis && rc->wmown && rc->wmlit) ? nbsp : 0;
+    {
+        int vmode = cvar_int("avp2m_visbsp", 2);   /* 0 never draw the VisBSP, 1 draw all of it, 2 skip duplicates */
+        g_visbsp_mode = vmode;
+        if (vmode == 2) vkeys_build(list, nbsp);
+    }
     for (b = 0; b < nbsp; b++) {
         const uint8_t *entry = RDPTR(list, b * 4), *bsp, *polies;
         uint32_t np, pi;
@@ -1698,6 +1787,10 @@ static void build_world(RenderContext *rc)
                 }
             }
             if (sflags & (SURF_INVISIBLE | SURF_SKY)) { hidden++; continue; }
+            if (RD32(bsp, 0x48) & 0x20) {   /* VisBSP */
+                if (g_visbsp_mode == 0 || (g_visbsp_mode == 2 && visbsp_duplicate(vlist, nv, plane))) { visdup++; continue; }
+                visdraw++;
+            }
             /* lit = lightmapped, vertex-lit, flat-shaded or fullbright; the water/occluder tool brushes
                of PH exh3s2 have none of these (flags 0x101) */
             if (rc->nbsps && (sflags & (0x20 | 0x40 | SURF_LIGHTMAP | 0x800 | 0x1000))) rc->wmlit[b] = 1;
@@ -1925,6 +2018,8 @@ static void build_world(RenderContext *rc)
              "(%lu hidden, %lu untextured, %lu skipped)", (unsigned long)nbsp, (unsigned long)total_polys,
              (unsigned long)n, (unsigned long)rc->nbatches, (unsigned long)ntex,
              (unsigned long)hidden, (unsigned long)untextured, (unsigned long)skipped);
+        rlog("world: VisBSP mode %d: %lu polygons drawn, %lu skipped as duplicates of the main world",
+             g_visbsp_mode, (unsigned long)visdraw, (unsigned long)visdup);
     {
         uint32_t q;
         for (q = 0; q < nfl; q++) {
