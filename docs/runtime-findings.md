@@ -233,3 +233,9 @@ The fix has three parts:
 Solid model pieces were drawn with the world pixel shader, which discards pixels with alpha below 0.5 (`clip`). Many character skins keep other data in alpha, so whole pieces disappeared: in a1s1 Eisenberg had no head and the doctor no hands, and players reported the Predator's missing shoulder cannon.
 
 The stock renderer never alpha-tests models. It sets `ALPHATESTENABLE` only around its world-surface pass, in `FUN_10028660`: `FUN_10013e00` turns it on and `FUN_10013e40` turns it off. Solid model pieces now use `ps_ms`, the same shading without the clip. The per-piece log ("pieces of <model>: verts, tris, skin, lods, box") stays, limited to 12 character models.
+
+## Animated vertex lighting (flicker)
+
+The stock renderer relights vertex-lit polygons in `FUN_1002f780`. For each light animation on the polygon whose frame isn't -1 and whose intensity is at least 0.02, it blends the colour arrays of frames A (`+0x34`) and B (`+0x38`) by the blend byte (`+0x3C`). It then adds the result to the vertex colour with a saturating add (tables `DAT_10082168`: multiply, `DAT_10092168`: clamped add). Intensity only switches an animation on or off.
+
+Our version used frame A only and scaled every animation after the first by its intensity. On levels where most geometry is lit by light animations (a1s1: 15,900 of 21,900 polygons), fading and flickering lights popped instead of blending smoothly. It now matches the stock renderer. The lightmap path (`FUN_10033210`) does copy the first animation unscaled and scale the rest, and ours already matched that.

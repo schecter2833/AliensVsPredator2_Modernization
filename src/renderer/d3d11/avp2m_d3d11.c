@@ -1353,6 +1353,10 @@ static int lm_gather(const uint8_t *world, const uint8_t *poly, uint32_t w, uint
  * Output is R8G8B8A8 (alpha 0 = not lightmapped). */
 static int lm_vertex_colors(const uint8_t *world, const uint8_t *poly, uint32_t nv, uint32_t *out)
 {
+    /* Same as the stock renderer (FUN_1002f780): every active animation adds its colours, saturating
+       at 255; frames A and B are blended by the blend byte; intensity only switches an animation on
+       (>= 0.02), it doesn't scale it. Scaling by intensity and ignoring frame B made flickering and
+       fading lights pop on vertex-lit geometry. */
     const uint8_t *anims = RDPTR(world, 0x08), *refs = RDPTR(poly, 0x0C);
     uint32_t nanim = RD32(world, 0x0C), nref = RD32(poly, 0x10), r, k;
     uint32_t acc[64][3];
@@ -1360,27 +1364,42 @@ static int lm_vertex_colors(const uint8_t *world, const uint8_t *poly, uint32_t 
 
     if (!nv || nv > 64 || !nref || nref > 64 || !readable(refs, nref * 4) ||
         !readable(anims, (UINT_PTR)nanim * 0x60)) return 0;
+    memset(acc, 0, sizeof acc);
     for (r = 0; r < nref; r++) {
         uint32_t ai = ((const uint16_t *)(refs + r * 4))[0];
         uint32_t ei = ((const uint16_t *)(refs + r * 4))[1];
-        const uint8_t *anim, *e, *cr, *cg, *cb;
+        const uint8_t *anim, *ea, *eb;
+        const uint8_t *ar[3], *br[3];
+        uint32_t blend, n, c;
         float inten;
-        uint32_t scale;
+        int fa, fb;
         if (ai >= nanim) continue;
         anim = anims + ai * 0x60;
         inten = *(const float *)(anim + 0x40);
-        if ((int)RD32(anim, 0x34) == -1 || !(inten >= 0.02f) || RD32(anim, 0x20) != 0) continue;
+        fa = (int)RD32(anim, 0x34);
+        fb = (int)RD32(anim, 0x38);
+        if (fa == -1 || !(inten >= 0.02f) || RD32(anim, 0x20) != 0) continue;
         if (ei >= *(const uint16_t *)(anim + 0x30)) continue;
-        e = lm_entry(anim, (int)RD32(anim, 0x34), ei);
-        if (!e || RD32(e, 20) != nv) continue;
-        cr = RDPTR(e, 8); cg = RDPTR(e, 12); cb = RDPTR(e, 16);
-        if (!readable(cr, nv) || !readable(cg, nv) || !readable(cb, nv)) continue;
-        scale = (!got || inten >= 1.0f) ? 256u : (uint32_t)(inten * 256.0f);
-        for (k = 0; k < nv; k++) {
-            uint32_t c0 = (cr[k] * scale) >> 8, c1 = (cg[k] * scale) >> 8, c2 = (cb[k] * scale) >> 8;
-            if (!got) { acc[k][0] = c0; acc[k][1] = c1; acc[k][2] = c2; }
-            else { acc[k][0] += c0; acc[k][1] += c1; acc[k][2] += c2; }
+        blend = RD32(anim, 0x3C) & 0xFF;
+        ea = lm_entry(anim, fa, ei);
+        eb = (blend == 0 || fb == fa || fb < 0) ? ea : lm_entry(anim, fb, ei);
+        if (blend == 255 && eb) ea = eb;
+        if (!ea || !eb) continue;
+        n = RD32(ea, 20) < RD32(eb, 20) ? RD32(ea, 20) : RD32(eb, 20);
+        if (n > nv) n = nv;
+        if (!n) continue;
+        for (c = 0; c < 3; c++) {
+            ar[c] = RDPTR(ea, 8 + c * 4);
+            br[c] = RDPTR(eb, 8 + c * 4);
+            if (!readable(ar[c], n) || !readable(br[c], n)) break;
         }
+        if (c < 3) continue;
+        for (k = 0; k < n; k++)
+            for (c = 0; c < 3; c++) {
+                uint32_t v = (ea == eb) ? ar[c][k]
+                           : (ar[c][k] * (255 - blend) + br[c][k] * blend) / 255;
+                acc[k][c] += v;
+            }
         got = 1;
     }
     if (!got) return 0;
