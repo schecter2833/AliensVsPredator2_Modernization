@@ -70,6 +70,7 @@ Console variables:
 | `avp2m_keepalive` | 1 | In fullscreen, keeps the game running when it loses focus (alt-tab) instead of letting the engine shut down and exit. Read at startup. |
 | `avp2m_mousemap` | 1 | Maps Windows mouse positions (menu clicks and hover) from the scaled fullscreen image back to game pixels. Read at startup. |
 | `avp2m_shotms` / `avp2m_shotdelay` / `avp2m_shotmax` | 0 / 0 / 20 | Test runs: screenshot interval in milliseconds (overrides `avp2m_shotevery`), seconds to wait before the first shot, and the most shots to save (up to 999). |
+| `avp2m_burstkey` / `avp2m_burstms` / `avp2m_burstmax` | 122 (F11) / 100 / 600 | Bug reports: hold the key (Windows virtual-key code; 0 disables) to save the game image every N ms to `avp2m_burst\\` in the game folder, up to the maximum per session. |
 | `avp2m_winlog` | 1 | Logs the game window's activate, focus, size and close messages. Read at startup. |
 | `avp2m_shadowlm` | 3 | Shadow-mask light animations: 0 off, 1 colour x mask, 2 colour x mask x falloff x N.L, 3 stock (colour x mask x min(1, LightSaturate x (1 - d²/r²)), 64 steps). Read at level load. |
 | `avp2m_lightanims` | 1 | 0 stops relighting animated lightmaps (diagnostics). Read live. |

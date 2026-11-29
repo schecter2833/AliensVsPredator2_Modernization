@@ -4271,6 +4271,35 @@ static void present_frame(void)
     flush_batch();
     ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &none);
 
+    {   /* Burst screenshots for bug reports: hold avp2m_burstkey (virtual-key code, default F11 = 122) while
+           the game window has focus; saves the game image every avp2m_burstms (100) ms to avp2m_burst\\,
+           numbered across the session, up to avp2m_burstmax (600) images. 0 disables. */
+        static DWORD lastb, lastcfg;
+        static int key = -1, ms = 100, maxb = 600, nb, held, burstno;
+        DWORD now = GetTickCount();
+        if (key < 0 || now - lastcfg > 2000) {
+            key = cvar_int("avp2m_burstkey", 122);
+            ms = cvar_int("avp2m_burstms", 100);
+            maxb = cvar_int("avp2m_burstmax", 600);
+            if (ms < 16) ms = 16;
+            if (maxb > 9999) maxb = 9999;
+            lastcfg = now;
+        }
+        if (key > 0 && key < 256 && g_hwnd && GetForegroundWindow() == g_hwnd && (GetAsyncKeyState(key) & 0x8000)) {
+            if (!held) { held = 1; burstno++; rlog("burst %d started", burstno); lastb = now - (DWORD)ms; }
+            if (nb < maxb && now - lastb >= (DWORD)ms) {
+                char path[96];
+                CreateDirectoryA("avp2m_burst", NULL);
+                sprintf(path, "avp2m_burst\\b%02d_%04d.bmp", burstno % 100, nb);
+                if (save_texture_bmp(g_rt_tex, path)) rlog("burst screenshot %s", path);
+                nb++;
+                lastb = now;
+            }
+        } else if (held) {
+            held = 0;
+            rlog("burst %d stopped (%d images so far)", burstno, nb);
+        }
+    }
     {   /* avp2m_shotevery N: save the game image every N seconds (unattended test runs), up to avp2m_shotmax
            (20); avp2m_shotms overrides the interval in milliseconds, avp2m_shotdelay waits N seconds first */
         static DWORD t0, tstart, lastread;
