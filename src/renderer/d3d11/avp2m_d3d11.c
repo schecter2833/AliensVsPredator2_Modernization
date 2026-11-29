@@ -211,7 +211,7 @@ static int g_sun_on;
 static float g_model_sat = 2.0f;        /* model color multiplier (stock: 2x); cvar avp2m_modelsat x100 */
 static int g_lmdebug;                /* cvar avp2m_lmdebug: 1 light only, 2 vertex colour only */
 static ID3D11VertexShader *g_vs3d;
-static ID3D11PixelShader  *g_ps3d, *g_ps_spr, *g_ps_mdl, *g_ps_wt;
+static ID3D11PixelShader  *g_ps3d, *g_ps_spr, *g_ps_mdl, *g_ps_wt, *g_ps_ms;
 static ID3D11DepthStencilState *g_ds_test;      /* depth test, no depth write */
 static ID3D11Buffer *g_cbw;                     /* b1: object-to-world rows (3 x float4) */
 #define MAX_SPRITES 16384             /* sprites plus particles */
@@ -270,7 +270,7 @@ static const char k_hlsl3d[] =
     "VO vs(VI i) { VO o; float4 p = float4(i.p, 1);\n"
     "  float3 wp = float3(dot(w0, p), dot(w1, p), dot(w2, p));\n"
     "  o.p = mul(float4(wp, 1), vp); o.uv = i.uv; o.luv = i.luv; o.c = i.c; o.wp = wp; return o; }\n"
-    "float4 ps(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.5);\n"
+    "float4 shade(VO i, float4 c) {\n"
     "  float3 lmc = lm.Sample(sl, i.luv).rgb * lmscale.x * i.c.a;\n"
     "  float3 l = (i.c.a > 0.5 ? lmc : i.c.rgb) + dyn(i.wp);\n"
     "  if (sunc.w > 0.5 && i.c.a < 0.5) l += sunc.rgb * saturate(dot(normalize(cross(ddx(i.wp), ddy(i.wp))), sund.xyz));\n"
@@ -279,6 +279,8 @@ static const char k_hlsl3d[] =
     "  if (lmscale.y > 1.5) return float4(i.c.rgb, 1);\n"
     "  if (lmscale.y > 0.5) return float4(saturate(l), 1);\n"
     "  float3 o = c.rgb * l; return float4(lmscale.z > 0.5 ? o : saturate(o), 1); }\n"
+    "float4 ps(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.5); return shade(i, c); }\n"
+    "float4 ps_ms(VO i) : SV_Target { return shade(i, t.Sample(s, i.uv)); }\n"
     "float4 ps_wt(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.004);\n"
     "  float3 lmc = lm.Sample(sl, i.luv).rgb * lmscale.x * i.c.a;\n"
     "  float3 l = (i.c.a > 0.5 ? lmc : i.c.rgb) + dyn(i.wp);\n"
@@ -359,6 +361,13 @@ static int create_shaders(void)
                 ID3D10Blob_Release(sb);
             } else {
                 rlog("translucent world shader compile failed: %s", err ? (char *)ID3D10Blob_GetBufferPointer(err) : "?");
+            }
+            sb = NULL;
+            if (SUCCEEDED(compile(k_hlsl3d, sizeof(k_hlsl3d) - 1, "avp2m3d", NULL, NULL, "ps_ms", "ps_4_0", 0, 0, &sb, &err))) {
+                ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(sb), ID3D10Blob_GetBufferSize(sb), NULL, &g_ps_ms);
+                ID3D10Blob_Release(sb);
+            } else {
+                rlog("solid model shader compile failed: %s", err ? (char *)ID3D10Blob_GetBufferPointer(err) : "?");
             }
             sb = NULL;
             if (SUCCEEDED(compile(k_hlsl3d, sizeof(k_hlsl3d) - 1, "avp2m3d", NULL, NULL, "ps_mdl", "ps_4_0", 0, 0, &sb, &err))) {
@@ -675,6 +684,7 @@ static void release_device(void)
     SAFE_RELEASE(g_ps3d, ID3D11PixelShader);
     SAFE_RELEASE(g_ps_spr, ID3D11PixelShader);
     SAFE_RELEASE(g_ps_mdl, ID3D11PixelShader);
+    SAFE_RELEASE(g_ps_ms, ID3D11PixelShader);
     SAFE_RELEASE(g_ps_wt, ID3D11PixelShader);
     SAFE_RELEASE(g_vs_fs, ID3D11VertexShader);
     SAFE_RELEASE(g_ps_tonemap, ID3D11PixelShader);
@@ -2312,6 +2322,20 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                 rlog("%s", line);
             }
         }
+        int pdiag = 0;
+        {   /* diagnostics: per-piece details for character-sized models, once per model file */
+            static const uint8_t *pdm[12];
+            static int npdm;
+            int q;
+            for (q = 0; q < npdm && pdm[q] != m; q++) ;
+            if (q == npdm && npdm < 12 && npieces >= 10) {
+                const char *fn = (const char *)RDPTR(m, 0x04);
+                if (!readable(fn, 8) || fn[0] < 0x20 || fn[0] > 0x7E) fn = (const char *)(m + 0x04);
+                pdm[npdm++] = m;
+                pdiag = 1;
+                rlog("pieces of %s (object %p, %lu nodes):", (fn[0] >= 0x20 && fn[0] <= 0x7E) ? fn : "?", (const void *)o, (unsigned long)nnodes);
+            }
+        }
         for (pi = 0; pi < npieces; pi++) {
             const uint8_t *pc = RDPTR(pieces, pi * 4), *verts, *tris;
             uint32_t nverts, ntris, vi, ti, skin;
@@ -2382,6 +2406,29 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                     light[vi] = ch[0] | (ch[1] << 8) | (ch[2] << 16);
                 }
             }
+            if (pdiag) {
+                float mn[3] = { 1e9f, 1e9f, 1e9f }, mx[3] = { -1e9f, -1e9f, -1e9f };
+                uint32_t q2, nzero = 0, nbad = 0;
+                for (q2 = 0; q2 < nverts; q2++) {
+                    const uint8_t *v = verts + q2 * 0x20, *w = RDPTR(v, 0);
+                    uint32_t nw = *(const uint16_t *)(v + 4), k, ok = 0;
+                    int c;
+                    for (c = 0; c < 3; c++) {
+                        float x = skinned[q2 * 3 + c] - om[c * 4 + 3];
+                        if (x < mn[c]) mn[c] = x;
+                        if (x > mx[c]) mx[c] = x;
+                    }
+                    if (!nw) nzero++;
+                    else if (nw <= 32 && readable(w, nw * 0x14)) {
+                        for (k = 0; k < nw; k++) if (*(const uint32_t *)(w + k * 0x14 + 0x10) < nnodes) ok++;
+                        if (!ok) nbad++;
+                    } else nbad++;
+                }
+                rlog("  piece %lu: %lu verts %lu tris skin %lu lods %lu tex %s, %lu unweighted, %lu with no valid node, box %d..%d %d..%d %d..%d",
+                     (unsigned long)pi, (unsigned long)nverts, (unsigned long)ntris, (unsigned long)skin, (unsigned long)RD32(pc, 0x3C),
+                     tex ? "ok" : "none", (unsigned long)nzero, (unsigned long)nbad,
+                     (int)mn[0], (int)mx[0], (int)mn[1], (int)mx[1], (int)mn[2], (int)mx[2]);
+            }
             list[nd].tex = tex;
             list[nd].first = nv_out;
             list[nd].blend = mblend;
@@ -2418,7 +2465,9 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         UINT strides[2] = { sizeof(WVertex), 4 }, offs[2] = { 0, 0 };
         ID3D11SamplerState *ss[2] = { g_samp_wrap, g_samp_linear };
         ID3D11DeviceContext_IASetVertexBuffers(g_ctx, 0, 2, vbs, strides, offs);
-        ID3D11DeviceContext_PSSetShader(g_ctx, g_ps3d, NULL, 0);
+        /* no alpha test on models: the stock renderer enables it only around its world-surface pass, and
+           character skins (Eisenberg's head, the Predator's shoulder cannon) keep other data in alpha */
+        ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_ms ? g_ps_ms : g_ps3d, NULL, 0);
         ID3D11DeviceContext_PSSetSamplers(g_ctx, 0, 2, ss);
         ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_on, 0);
         ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
@@ -2432,6 +2481,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 2, srv);
         ID3D11DeviceContext_Draw(g_ctx, list[i].count, list[i].first);
     }
+    ID3D11DeviceContext_PSSetShader(g_ctx, g_ps3d, NULL, 0);
     if (ntrans) {   /* translucent and additive models: after the solid ones, depth test without writes */
         int cur = -1;
         static int tlog;

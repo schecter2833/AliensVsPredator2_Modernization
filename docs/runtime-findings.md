@@ -227,3 +227,9 @@ The fix has three parts:
 - **Renderer restarts:** the module is pinned, and a `Term` that finds its log procedure buried no longer lets the next `Init` hook a second time. Hooking twice made the window procedures call each other in a loop.
 
 `avp2m_mousemap 0` disables the mapping.
+
+## Missing model pieces (heads, the Predator's shoulder cannon)
+
+Solid model pieces were drawn with the world pixel shader, which discards pixels with alpha below 0.5 (`clip`). Many character skins keep other data in alpha, so whole pieces disappeared: in a1s1 Eisenberg had no head and the doctor no hands, and players reported the Predator's missing shoulder cannon.
+
+The stock renderer never alpha-tests models. It sets `ALPHATESTENABLE` only around its world-surface pass, in `FUN_10028660`: `FUN_10013e00` turns it on and `FUN_10013e40` turns it off. Solid model pieces now use `ps_ms`, the same shading without the clip. The per-piece log ("pieces of <model>: verts, tris, skin, lods, box") stays, limited to 12 character models.
