@@ -278,3 +278,9 @@ DTX command strings seen so far: "rkey 0 0 0;alpharef 128;". These are colour-ke
 The test copies ran the game at 800×600 (AVP2) and 640×480 (PH), scaled up to a 3440×1440 window. The reference screenshots from the patched stock game are 1920×1440. At 800×600 the alien menu head's small alpha-tested teeth (AlphaRef 128) are a few pixels wide, so their edges crawl from frame to frame as the head animates.
 
 The mode list now always includes the 4:3 sizes 1280×960, 1440×1080, 1600×1200, 1920×1440 and 2880×2160, since the image is scaled into the window and the monitor mode never changes. The test copies use 1920×1440.
+
+## Environment-mapped models (menu alien teeth)
+
+At the same resolution, the stock menu alien's teeth are bright silver and ours are dark and patchy. Stock `FUN_10024589` binds a second texture stage when the model draw state `+0x30` is set and the skin's SharedTexture `+0x28` (a linked environment texture) is non-zero. `+0x30` is set in `FUN_1000d3a7` as `(object flags >> 3) & 1`, which is `FLAG_ENVIRONMENTMAP`. The stage's colour op is `DAT_10067be8 = 8` (`D3DTOP_ADDSIGNED`).
+
+We now do the same with a sphere map from the view-space normal (`ps_mse`: lit skin + environment − 0.5). The log reports the first models with a linked environment texture or the flag set.

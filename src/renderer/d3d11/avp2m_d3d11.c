@@ -213,7 +213,7 @@ static int g_sun_on;
 static float g_model_sat = 2.0f;        /* model color multiplier (stock: 2x); cvar avp2m_modelsat x100 */
 static int g_lmdebug;                /* cvar avp2m_lmdebug: 1 light only, 2 vertex colour only */
 static ID3D11VertexShader *g_vs3d;
-static ID3D11PixelShader  *g_ps3d, *g_ps_spr, *g_ps_mdl, *g_ps_wt, *g_ps_ms;
+static ID3D11PixelShader  *g_ps3d, *g_ps_spr, *g_ps_mdl, *g_ps_wt, *g_ps_ms, *g_ps_mse;
 static ID3D11DepthStencilState *g_ds_test;      /* depth test, no depth write */
 static ID3D11Buffer *g_cbw;                     /* b1: object-to-world rows (3 x float4) */
 #define MAX_SPRITES 16384             /* sprites plus particles */
@@ -283,6 +283,9 @@ static const char k_hlsl3d[] =
     "  float3 o = c.rgb * l; return float4(lmscale.z > 0.5 ? o : saturate(o), 1); }\n"
     "float4 ps(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.5); return shade(i, c); }\n"
     "float4 ps_ms(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - i.c.a * (255.0 / 125.0) - 0.002); return shade(i, c); }\n"
+    "float4 ps_mse(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - i.c.a * (255.0 / 125.0) - 0.002);\n"
+    "  float4 o = shade(i, c); float3 e = lm.Sample(sl, i.luv).rgb;\n"
+    "  return float4(lmscale.z > 0.5 ? max(o.rgb + e - 0.5, 0) : saturate(o.rgb + e - 0.5), 1); }\n"
     "float4 ps_wt(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.004);\n"
     "  float3 lmc = lm.Sample(sl, i.luv).rgb * lmscale.x * i.c.a;\n"
     "  float3 l = (i.c.a > 0.5 ? lmc : i.c.rgb) + dyn(i.wp);\n"
@@ -370,6 +373,13 @@ static int create_shaders(void)
                 ID3D10Blob_Release(sb);
             } else {
                 rlog("solid model shader compile failed: %s", err ? (char *)ID3D10Blob_GetBufferPointer(err) : "?");
+            }
+            sb = NULL;
+            if (SUCCEEDED(compile(k_hlsl3d, sizeof(k_hlsl3d) - 1, "avp2m3d", NULL, NULL, "ps_mse", "ps_4_0", 0, 0, &sb, &err))) {
+                ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(sb), ID3D10Blob_GetBufferSize(sb), NULL, &g_ps_mse);
+                ID3D10Blob_Release(sb);
+            } else {
+                rlog("environment-mapped model shader compile failed: %s", err ? (char *)ID3D10Blob_GetBufferPointer(err) : "?");
             }
             sb = NULL;
             if (SUCCEEDED(compile(k_hlsl3d, sizeof(k_hlsl3d) - 1, "avp2m3d", NULL, NULL, "ps_mdl", "ps_4_0", 0, 0, &sb, &err))) {
@@ -687,6 +697,7 @@ static void release_device(void)
     SAFE_RELEASE(g_ps_spr, ID3D11PixelShader);
     SAFE_RELEASE(g_ps_mdl, ID3D11PixelShader);
     SAFE_RELEASE(g_ps_ms, ID3D11PixelShader);
+    SAFE_RELEASE(g_ps_mse, ID3D11PixelShader);
     SAFE_RELEASE(g_ps_wt, ID3D11PixelShader);
     SAFE_RELEASE(g_vs_fs, ID3D11VertexShader);
     SAFE_RELEASE(g_ps_tonemap, ID3D11PixelShader);
@@ -2308,7 +2319,8 @@ static uint32_t g_nvis_objs, g_nvis_seen;
  *   triangle +0x00 u16 indices[3], +0x08 uv[3] (float pairs) */
 typedef const float *(__fastcall *PFN_NodeXforms)(void *self, void *edx);
 /* blend: 0 solid, 1 alpha (object alpha < 255), 2 additive (flags2 0x04) */
-typedef struct MdlDraw { RTexture *tex; UINT first, count; int blend; } MdlDraw;
+typedef struct MdlDraw { RTexture *tex; RTexture *env; UINT first, count; int blend; } MdlDraw;
+static int g_envmap = 1;   /* cvar avp2m_envmap: FLAG_ENVIRONMENTMAP models add their skin's linked environment texture */
 
 static void xform34(const float *m, const float *v, float *o)
 {
@@ -2506,6 +2518,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
     }
     static MdlDraw list[1024];
     static float skinned[4096 * 3];
+    static float envuv[4096 * 2];
     static uint32_t light[4096];
     D3D11_MAPPED_SUBRESOURCE mv, mc;
     WVertex *vv;
@@ -2698,7 +2711,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         for (pi = 0; pi < npieces; pi++) {
             const uint8_t *pc = RDPTR(pieces, pi * 4), *verts, *tris;
             uint32_t nverts, ntris, vi, ti, skin;
-            RTexture *tex = NULL;
+            RTexture *tex = NULL, *penv = NULL;
             if (pi < 32 && (hidden & (1u << pi))) continue;
             if (!readable(pc, 0x44)) continue;
             verts = RDPTR(pc, 0x04); nverts = RD32(pc, 0x08);
@@ -2710,6 +2723,19 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             if (skin > 3) skin = 0;
             if (RD32(o, 0x1C0 + skin * 4)) tex = get_texture((void *)(uintptr_t)RD32(o, 0x1C0 + skin * 4));
             if (!tex && RD32(o, 0x1C0)) tex = get_texture((void *)(uintptr_t)RD32(o, 0x1C0));
+            {   /* environment map (stock FUN_10024589): object FLAG_ENVIRONMENTMAP (flags 0x08) and a texture
+                   linked from the skin's SharedTexture +0x28; stage 1, D3DTOP_ADDSIGNED */
+                const uint8_t *ss2 = (const uint8_t *)(uintptr_t)RD32(o, 0x1C0 + skin * 4);
+                static int elog;
+                penv = NULL;
+                if (g_envmap && (RD32(o, OBJ_FLAGS) & 0x08) && readable(ss2, 0x2C) && RD32(ss2, 0x28))
+                    penv = get_texture((void *)(uintptr_t)RD32(ss2, 0x28));
+                if (elog < 6 && readable(ss2, 0x2C) && (RD32(ss2, 0x28) || (RD32(o, OBJ_FLAGS) & 0x08))) {
+                    elog++;
+                    rlog("envmap: object %p flags %08lx skin %lu linked texture %08lx -> %s", (const void *)o,
+                         (unsigned long)RD32(o, OBJ_FLAGS), (unsigned long)skin, (unsigned long)RD32(ss2, 0x28), penv ? "on" : "off");
+                }
+            }
             for (vi = 0; vi < nverts; vi++) {
                 const uint8_t *v = verts + vi * 0x20, *w = RDPTR(v, 0);
                 uint32_t nw = *(const uint16_t *)(v + 4), k;
@@ -2738,6 +2764,11 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                 xform34(om, acc, wp);
                 memcpy(skinned + vi * 3, wp, sizeof wp);
                 rot33(om, nrm, n2);
+                if (penv) {   /* sphere map from the view-space normal */
+                    float ln = sqrtf(n2[0] * n2[0] + n2[1] * n2[1] + n2[2] * n2[2]) + 1e-6f;
+                    envuv[vi * 2]     = 0.5f + 0.5f * (n2[0] * cr[0] + n2[1] * cr[1] + n2[2] * cr[2]) / ln;
+                    envuv[vi * 2 + 1] = 0.5f - 0.5f * (n2[0] * cu[0] + n2[1] * cu[1] + n2[2] * cu[2]) / ln;
+                }
                 {   /* light grid ambient (gentle top-down term) plus point lights */
                     float len = sqrtf(n2[0] * n2[0] + n2[1] * n2[1] + n2[2] * n2[2]) + 1e-6f;
                     float pl[3] = { 0, 0, 0 };
@@ -2789,6 +2820,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                      (int)mn[0], (int)mx[0], (int)mn[1], (int)mx[1], (int)mn[2], (int)mx[2]);
             }
             list[nd].tex = tex;
+            list[nd].env = penv;
             list[nd].first = nv_out;
             list[nd].blend = mblend;
             for (ti = 0; ti < ntris; ti++) {
@@ -2801,7 +2833,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                     if (idx >= nverts) idx = 0;
                     w->x = skinned[idx * 3]; w->y = skinned[idx * 3 + 1]; w->z = skinned[idx * 3 + 2];
                     w->u = uv[c * 2]; w->v = uv[c * 2 + 1];
-                    w->lu = w->lv = 0;
+                    if (penv) { w->lu = envuv[idx * 2]; w->lv = envuv[idx * 2 + 1]; } else w->lu = w->lv = 0;
                     w->rgba = 0;
                     /* solid pieces carry the texture's AlphaRef in vertex alpha (x 0.49, below the 0.5
                        that selects lightmapping in shade()); ps_ms cuts texels with alpha <= it */
@@ -2835,11 +2867,16 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
         ID3D11DeviceContext_RSSetState(g_ctx, g_rast);
     }
+    int envon = 0;
     for (i = 0; i < nd; i++) {
         ID3D11ShaderResourceView *srv[2];
         if (list[i].blend) { ntrans++; continue; }
         srv[0] = list[i].tex ? list[i].tex->srv : g_white_srv;
-        srv[1] = g_white_srv;
+        srv[1] = list[i].env ? list[i].env->srv : g_white_srv;
+        if ((list[i].env != NULL) != envon && g_ps_mse) {
+            envon = list[i].env != NULL;
+            ID3D11DeviceContext_PSSetShader(g_ctx, envon ? g_ps_mse : (g_ps_ms ? g_ps_ms : g_ps3d), NULL, 0);
+        }
         ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 2, srv);
         ID3D11DeviceContext_Draw(g_ctx, list[i].count, list[i].first);
     }
