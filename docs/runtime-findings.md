@@ -350,3 +350,15 @@ The alien intro's dropship (`dropshipanim.abc`, four 512x512 DXT5 skins) was
 missing for the same reason: its skins as loaded have alpha 0 in every texel
 (the renderer's measure of mip 0 reports 100% cut), so the alpha test erased
 the whole ship. With DXT5 included in the measure the ship draws again.
+
+## Moved world models: position and rotation, not +0x1F8
+
+The alien intro's landing pad is a lift (`final_pad`) that the game lowers
+into its pit. Its object's +0x1F8 transform stays identity, so the renderer
+drew it where it was built, at ground level, covering the pit (low walls and
+a grated ring instead of the stock's tall pit walls). The WorldBsp keeps its
+build pose: bounding box at +0xC4 / +0xD0 and original position at +0xE8
+(Door53: +0xE8 = -8368,11856,23038 = its unmoved object position). The
+renderer now builds `v' = pos + R(rot) * (v - orig)` from the object's
+position (+0x194 region, OBJ_POS) and rotation (+0x9C) when +0x1F8 is
+identity (`avp2m_wmpose 1`).

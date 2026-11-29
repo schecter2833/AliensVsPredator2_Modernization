@@ -171,6 +171,7 @@ static RTexture *g_textures;
 static int g_gen_mips = 1;   /* cvar avp2m_genmips: complete short mip chains of 32-bit textures */
 static int g_twin_cull = 1;
 static int g_atest_skipfull = 1;   /* cvar avp2m_atestskip: no model alpha test for textures it would remove entirely */
+static int g_wm_pose = 1;         /* cvar avp2m_wmpose: place moved lifts/doors from their position and rotation */
 static int g_mdl_cull = 1;    /* cvar avp2m_mdlcull: cull back faces of all model pieces like stock (0: twins only) */
 static int g_level_frame;     /* a level scene (draw mode 1) was rendered since the last present */
 static int g_menu_zoom = -1;  /* cvar avp2m_menuzoom: scale the game's 640x480 menus to the window height */  /* cvar avp2m_twincull: 0 off, 1 cull CCW-wound (stock D3DCULL_CCW), 2 cull CW-wound */
@@ -1892,6 +1893,7 @@ static void build_world(RenderContext *rc)
     g_gen_mips = cvar_int("avp2m_genmips", 1);
     g_twin_cull = cvar_int("avp2m_twincull", 1);
     g_mdl_cull = cvar_int("avp2m_mdlcull", 1);
+    g_wm_pose = cvar_int("avp2m_wmpose", 1);
     g_atest_skipfull = cvar_int("avp2m_atestskip", 1);
     {   /* LightSaturate is the stock renderer's own console variable; same name, same default */
         const char *ls = cvar_string("LightSaturate");
@@ -3616,6 +3618,7 @@ static void set_world_rows(const float *m)
  * transform (identity until a door or lift moves). */
 #define WM_BSP 0x1B0
 #define WM_XF  0x1F8
+static float g_wm_xf[1024][12];   /* world-model transforms computed from position and rotation */
 static uint8_t *g_all_wm[1024];   /* every world-model object the tree query returns, wanted or not */
 static uint32_t g_nall_wm;
 static int obj_wanted(const uint8_t *obj);
@@ -3656,6 +3659,40 @@ static void update_world_models(RenderContext *rc)
             }
         }
         m = (const float *)(o + WM_XF);
+        if (g_wm_pose && b < 1024 && readable(bsp, 0xF4) &&
+            m[0] == 1 && m[5] == 1 && m[10] == 1 && m[1] == 0 && m[2] == 0 && m[4] == 0 &&
+            m[6] == 0 && m[8] == 0 && m[9] == 0 && m[3] == 0 && m[7] == 0 && m[11] == 0) {
+            /* The engine moves lifts and doors by their object position and rotation and leaves +0x1F8 at
+               identity (the alien intro's 'final_pad' lift, lowered into its pit). The WorldBsp keeps where it
+               was built: bounding box at +0xC4/+0xD0 and its original position at +0xE8. Current transform:
+               v' = pos + R * (v - orig). */
+            const float *bmin = (const float *)(bsp + 0xC4), *bmax = (const float *)(bsp + 0xD0), *orig = (const float *)(bsp + 0xE8);
+            const float *pos = (const float *)(o + OBJ_POS);
+            int k, inside = 1;
+            for (k = 0; k < 3; k++)
+                if (!(orig[k] >= bmin[k] - 1.0f && orig[k] <= bmax[k] + 1.0f) || !(bmin[k] <= bmax[k])) inside = 0;
+            if (inside) {
+                float r[3], u[3], f[3], *w = g_wm_xf[b];
+                quat_basis((const float *)(o + 0x9C), r, u, f);
+                for (k = 0; k < 3; k++) {
+                    w[k * 4 + 0] = r[k]; w[k * 4 + 1] = u[k]; w[k * 4 + 2] = f[k];
+                    w[k * 4 + 3] = pos[k] - (r[k] * orig[0] + u[k] * orig[1] + f[k] * orig[2]);
+                }
+                if (fabsf(w[3]) > 0.01f || fabsf(w[7]) > 0.01f || fabsf(w[11]) > 0.01f ||
+                    fabsf(w[0] - 1) > 1e-4f || fabsf(w[5] - 1) > 1e-4f || fabsf(w[10] - 1) > 1e-4f) {
+                    static int plog;
+                    char nm[33]; int q2;
+                    m = w;
+                    if (plog < 12) {
+                        plog++;
+                        for (q2 = 0; q2 < 32 && bsp[4 + q2] >= 32 && bsp[4 + q2] < 127; q2++) nm[q2] = (char)bsp[4 + q2];
+                        nm[q2] = 0;
+                        rlog("  wm '%s' moved: built at %d,%d,%d, now at %d,%d,%d", nm, (int)orig[0], (int)orig[1], (int)orig[2],
+                             (int)pos[0], (int)pos[1], (int)pos[2]);
+                    }
+                }
+            }
+        }
         if (m[0] != 1 || m[5] != 1 || m[10] != 1 || m[1] != 0 || m[2] != 0 || m[4] != 0 ||
             m[6] != 0 || m[8] != 0 || m[9] != 0 || m[3] != 0 || m[7] != 0 || m[11] != 0) {
             rc->bsp_xf[b] = m;
