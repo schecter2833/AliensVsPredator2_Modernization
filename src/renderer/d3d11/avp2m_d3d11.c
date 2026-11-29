@@ -162,6 +162,7 @@ typedef struct RTexture {
     uint32_t bw, bh;                 /* DTX base size; larger when detail settings drop top mips */
     void *shared;                    /* engine SharedTexture */
     uint32_t mean;                   /* average colour 0xRRGGBB of the smallest uploaded mip (diagnostics) */
+    uint32_t aref;                   /* DTX command string "AlphaRef N" (stock ALPHAREF for this texture), 0 if none */
     struct RTexture *next;
 } RTexture;
 static RTexture *g_textures;
@@ -280,7 +281,7 @@ static const char k_hlsl3d[] =
     "  if (lmscale.y > 0.5) return float4(saturate(l), 1);\n"
     "  float3 o = c.rgb * l; return float4(lmscale.z > 0.5 ? o : saturate(o), 1); }\n"
     "float4 ps(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.5); return shade(i, c); }\n"
-    "float4 ps_ms(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.002); return shade(i, c); }\n"
+    "float4 ps_ms(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - i.c.a * (255.0 / 125.0) - 0.002); return shade(i, c); }\n"
     "float4 ps_wt(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.004);\n"
     "  float3 lmc = lm.Sample(sl, i.luv).rgb * lmscale.x * i.c.a;\n"
     "  float3 l = (i.c.a > 0.5 ? lmc : i.c.rgb) + dyn(i.wp);\n"
@@ -1089,6 +1090,22 @@ static RTexture *create_texture(void *shared)
             }
         }
         if (n) rt->mean = (uint32_t)(r / n) << 16 | (uint32_t)(g / n) << 8 | (uint32_t)(b / n);
+    }
+    {   /* DTX header at td+0x0C; its 128-byte command string (header+0x24) may hold "AlphaRef N" */
+        const char *cs = (const char *)(td + 0x30);
+        char buf[129];
+        int k;
+        static int alog;
+        for (k = 0; k < 128 && cs[k]; k++) buf[k] = (cs[k] >= 'A' && cs[k] <= 'Z') ? (char)(cs[k] + 32) : cs[k];
+        buf[k] = 0;
+        {
+            const char *a = strstr(buf, "alpharef");
+            if (a) {
+                int v = atoi(a + 8);
+                rt->aref = v < 0 ? 0 : v > 255 ? 255 : (uint32_t)v;
+                if (alog++ < 10) rlog("texture %lux%lu: command string \"%.60s\" -> AlphaRef %lu", (unsigned long)rt->w, (unsigned long)rt->h, buf, (unsigned long)rt->aref);
+            }
+        }
     }
     {   /* DTX header at TextureData +0x08: base width/height (u16) at +0x10/+0x12 */
         uint32_t bw = *(const uint16_t *)(td + 0x10), bh = *(const uint16_t *)(td + 0x12);
@@ -1968,6 +1985,22 @@ static void build_world(RenderContext *rc)
                     lmpage = li->page; lmx = li->x; lmy = li->y; lmw = li->w; lmh = li->h;
                     memcpy(O, li->O, sizeof O); memcpy(P, li->P, sizeof P); memcpy(Q, li->Q, sizeof Q);
                     visborrow++;
+                    {   /* diagnostics: VisBSP surface replacing a main-world surface with a different texture */
+                        static int blog;
+                        static const void *bw;
+                        const uint8_t *ms = RDPTR(borrow, 0x2C);
+                        if (bw != world) { bw = world; blog = 0; }
+                        if (blog < 16 && readable(ms, 0x34) && RD32(ms, 0x2C) != RD32(surface, 0x2C)) {
+                            RTexture *tv = get_texture((void *)(uintptr_t)RD32(surface, 0x2C)), *tm = get_texture((void *)(uintptr_t)RD32(ms, 0x2C));
+                            const float *pp = (const float *)RDPTR(vlist, 0);
+                            blog++;
+                            rlog("visbsp swap at %d,%d,%d n %d,%d,%d: VisBSP flags %08lx tex %lux%lu#%06lx, main flags %08lx tex %lux%lu#%06lx",
+                                 readable(pp, 12) ? (int)pp[0] : 0, readable(pp, 12) ? (int)pp[1] : 0, readable(pp, 12) ? (int)pp[2] : 0,
+                                 (int)(plane[0] * 100), (int)(plane[1] * 100), (int)(plane[2] * 100),
+                                 (unsigned long)sflags, tv ? (unsigned long)tv->w : 0ul, tv ? (unsigned long)tv->h : 0ul, tv ? (unsigned long)(tv->mean & 0xFFFFFF) : 0ul,
+                                 (unsigned long)RD32(ms, 0x30), tm ? (unsigned long)tm->w : 0ul, tm ? (unsigned long)tm->h : 0ul, tm ? (unsigned long)(tm->mean & 0xFFFFFF) : 0ul);
+                        }
+                    }
                 } else {   /* the main-world polygon kept its own drawing (no lightmap): skip the copy */
                     visdraw--; visdup++;
                     continue;
@@ -2717,7 +2750,9 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                     w->u = uv[c * 2]; w->v = uv[c * 2 + 1];
                     w->lu = w->lv = 0;
                     w->rgba = 0;
-                    cc[nv_out] = light[idx] | malpha;
+                    /* solid pieces carry the texture's AlphaRef in vertex alpha (x 0.49, below the 0.5
+                       that selects lightmapping in shade()); ps_ms cuts texels with alpha <= it */
+                    cc[nv_out] = light[idx] | (mblend ? malpha : (uint32_t)((tex ? tex->aref : 0) * 125u / 255u) << 24);
                     nv_out++;
                 }
             }
