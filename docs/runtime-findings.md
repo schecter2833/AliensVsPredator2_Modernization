@@ -284,3 +284,7 @@ The mode list now always includes the 4:3 sizes 1280×960, 1440×1080, 1600×120
 At the same resolution, the stock menu alien's teeth are bright silver and ours are dark and patchy. Stock `FUN_10024589` binds a second texture stage when the model draw state `+0x30` is set and the skin's SharedTexture `+0x28` (a linked environment texture) is non-zero. `+0x30` is set in `FUN_1000d3a7` as `(object flags >> 3) & 1`, which is `FLAG_ENVIRONMENTMAP`. The stage's colour op is `DAT_10067be8 = 8` (`D3DTOP_ADDSIGNED`).
 
 We now do the same with a sphere map from the view-space normal (`ps_mse`: lit skin + environment − 0.5). The log reports the first models with a linked environment texture or the flag set.
+
+The menu alien (`SP_DRONE.ABC`) has no environment map: there's no flag 0x08 and no linked texture. Its pieces 10 and 11 repeat pieces 6 and 7 with identical positions, reversed winding and texture coordinates 0.34 apart. They are the inside faces of the teeth.
+
+Drawn double-sided, the inside copy lands on the same depth, wins as the later draw, and rounding makes the two trade pixels: dark, flickering teeth. The stock renderer culls back faces (`D3DCULL_CCW`) on that path. Pieces with such a twin now get back-face culling (`avp2m_twincull`).

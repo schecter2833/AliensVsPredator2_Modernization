@@ -69,6 +69,7 @@ Console variables:
 | `avp2m_visbsp` | 3 | Level VisBSP: 3 its polygons replace main-world polygons they repeat with the same texture and borrow their lightmaps (stock look), where the texture differs the main world draws; 2 skip VisBSP duplicates; 1 draw both; 0 never draw the VisBSP. Read at level load. |
 | `avp2m_genmips` | 1 | Build missing mip levels on the CPU for 32-bit textures the engine hands over with a short chain (stops minified textures shimmering). |
 | `avp2m_envmap` | 1 | Models with FLAG_ENVIRONMENTMAP add the environment texture linked from their skin (SharedTexture +0x28) as a sphere map with ADDSIGNED, like stock. |
+| `avp2m_twincull` | 1 | Model pieces that have a twin (same vertex positions, reversed winding, own texture mapping) get back-face culling: 1 culls counter-clockwise like stock D3DCULL_CCW, 2 the other way (if the wrong side shows), 0 off. |
 | `avp2m_worldtrans` | 1 | Draws transparent-flagged level surfaces (surface flag 0x08: grates, glass, mist and grime overlays) alpha-blended after the solid world; 0 draws them solid with an alpha cut-off (old behaviour). Read at level load. |
 | `avp2m_keepalive` | 1 | In fullscreen, keeps the game running when it loses focus (alt-tab) instead of letting the engine shut down and exit. Read at startup. |
 | `avp2m_mousemap` | 1 | Maps Windows mouse positions (menu clicks and hover) from the scaled fullscreen image back to game pixels. Read at startup. |

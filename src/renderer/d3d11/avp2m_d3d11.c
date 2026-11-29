@@ -142,7 +142,7 @@ static ID3D11Buffer       *g_vb;
 static ID3D11Buffer       *g_cb;
 static ID3D11SamplerState *g_samp_point, *g_samp_linear, *g_samp_wrap;
 static ID3D11BlendState   *g_blend[OPT2D_BLEND_COUNT];
-static ID3D11RasterizerState *g_rast;
+static ID3D11RasterizerState *g_rast, *g_rast_cull[2];   /* [0] culls counter-clockwise (stock D3DCULL_CCW), [1] culls clockwise */
 static ID3D11Texture2D *g_white_tex;
 static ID3D11ShaderResourceView *g_white_srv;
 
@@ -167,6 +167,7 @@ typedef struct RTexture {
 } RTexture;
 static RTexture *g_textures;
 static int g_gen_mips = 1;   /* cvar avp2m_genmips: complete short mip chains of 32-bit textures */
+static int g_twin_cull = 1;  /* cvar avp2m_twincull: 0 off, 1 cull CCW-wound (stock D3DCULL_CCW), 2 cull CW-wound */
 
 typedef struct DrawBatch { RTexture *tex; void *shared; int lmpage; int bsp; UINT first, count; int trans; int tool; } DrawBatch;
 
@@ -508,6 +509,11 @@ static int create_objects(void)
     rd.ScissorEnable = FALSE;
     rd.DepthClipEnable = TRUE;
     ID3D11Device_CreateRasterizerState(g_dev, &rd, &g_rast);
+    rd.CullMode = D3D11_CULL_BACK;
+    rd.FrontCounterClockwise = FALSE; ID3D11Device_CreateRasterizerState(g_dev, &rd, &g_rast_cull[0]);   /* culls CCW (stock D3DCULL_CCW) */
+    rd.FrontCounterClockwise = TRUE;  ID3D11Device_CreateRasterizerState(g_dev, &rd, &g_rast_cull[1]);   /* culls CW */
+    rd.CullMode = D3D11_CULL_NONE;
+    rd.FrontCounterClockwise = FALSE;
 
     /* Blend modes, matching the stock renderer's SetOptimized2DBlend. */
     make_blend(OPT2D_ALPHA,     D3D11_BLEND_SRC_ALPHA,  D3D11_BLEND_INV_SRC_ALPHA, TRUE);
@@ -670,6 +676,8 @@ static void release_device(void)
     SAFE_RELEASE(g_white_tex, ID3D11Texture2D);
     for (i = 0; i < OPT2D_BLEND_COUNT; i++) SAFE_RELEASE(g_blend[i], ID3D11BlendState);
     SAFE_RELEASE(g_rast, ID3D11RasterizerState);
+    SAFE_RELEASE(g_rast_cull[0], ID3D11RasterizerState);
+    SAFE_RELEASE(g_rast_cull[1], ID3D11RasterizerState);
     SAFE_RELEASE(g_samp_point, ID3D11SamplerState);
     SAFE_RELEASE(g_samp_linear, ID3D11SamplerState);
     SAFE_RELEASE(g_samp_wrap, ID3D11SamplerState);
@@ -1834,6 +1842,7 @@ static void build_world(RenderContext *rc)
     g_world_trans = cvar_int("avp2m_worldtrans", 1);
     g_shadow_first = cvar_int("avp2m_shadowfirst", 0);
     g_gen_mips = cvar_int("avp2m_genmips", 1);
+    g_twin_cull = cvar_int("avp2m_twincull", 1);
     {   /* LightSaturate is the stock renderer's own console variable; same name, same default */
         const char *ls = cvar_string("LightSaturate");
         float v = (ls && *ls) ? (float)atof(ls) : 1.0f;
@@ -2319,7 +2328,7 @@ static uint32_t g_nvis_objs, g_nvis_seen;
  *   triangle +0x00 u16 indices[3], +0x08 uv[3] (float pairs) */
 typedef const float *(__fastcall *PFN_NodeXforms)(void *self, void *edx);
 /* blend: 0 solid, 1 alpha (object alpha < 255), 2 additive (flags2 0x04) */
-typedef struct MdlDraw { RTexture *tex; RTexture *env; UINT first, count; int blend; } MdlDraw;
+typedef struct MdlDraw { RTexture *tex; RTexture *env; UINT first, count; int blend; int cull; } MdlDraw;
 static int g_envmap = 1;   /* cvar avp2m_envmap: FLAG_ENVIRONMENTMAP models add their skin's linked environment texture */
 
 static void xform34(const float *m, const float *v, float *o)
@@ -2712,6 +2721,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             const uint8_t *pc = RDPTR(pieces, pi * 4), *verts, *tris;
             uint32_t nverts, ntris, vi, ti, skin;
             RTexture *tex = NULL, *penv = NULL;
+            int pcull = 0;
             if (pi < 32 && (hidden & (1u << pi))) continue;
             if (!readable(pc, 0x44)) continue;
             verts = RDPTR(pc, 0x04); nverts = RD32(pc, 0x08);
@@ -2819,8 +2829,64 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                      tex ? "ok" : "none", (unsigned long)nzero, (unsigned long)nbad,
                      (int)mn[0], (int)mx[0], (int)mn[1], (int)mx[1], (int)mn[2], (int)mx[2]);
             }
+            if (pdiag) {   /* diagnostics: is this piece a copy of an earlier one (same vertex count and positions)? */
+                static const uint8_t *pv[64]; static uint32_t pn[64], pt[64];
+                uint32_t q;
+                if (pi == 0) memset(pn, 0, sizeof pn);
+                if (pi < 64) { pv[pi] = verts; pn[pi] = nverts; pt[pi] = ntris; }
+                for (q = 0; q < pi && q < 64; q++) {
+                    if (pn[q] == nverts && pt[q] == ntris && readable(pv[q], nverts * 0x20)) {
+                        uint32_t k3; float dp = 0, du = 0;
+                        const uint8_t *ta = RDPTR(pieces, q * 4);
+                        const uint8_t *tq = readable(ta, 0x1C) ? RDPTR(ta, 0x14) : NULL;
+                        for (k3 = 0; k3 < nverts; k3++) {
+                            const float *a3 = (const float *)(pv[q] + k3 * 0x20 + 8), *b3 = (const float *)(verts + k3 * 0x20 + 8);
+                            float d = fabsf(a3[0] - b3[0]) + fabsf(a3[1] - b3[1]) + fabsf(a3[2] - b3[2]);
+                            if (d > dp) dp = d;
+                        }
+                        if (tq && readable(tq, ntris * 0x20))
+                            for (k3 = 0; k3 < ntris; k3++) {
+                                const float *ua = (const float *)(tq + k3 * 0x20 + 8), *ub = (const float *)(tris + k3 * 0x20 + 8);
+                                int c3;
+                                for (c3 = 0; c3 < 6; c3++) { float d = fabsf(ua[c3] - ub[c3]); if (d > du) du = d; }
+                            }
+                        rlog("  piece %lu repeats piece %lu: max position difference x1000 %d, max uv difference x1000 %d, "
+                             "first index %d/%d, winding %d/%d",
+                             (unsigned long)pi, (unsigned long)q, (int)(dp * 1000), (int)(du * 1000),
+                             tq ? (int)((const uint16_t *)tq)[0] : -1, (int)((const uint16_t *)tris)[0],
+                             tq ? (int)((const uint16_t *)tq)[1] : -1, (int)((const uint16_t *)tris)[1]);
+                    }
+                }
+            }
+            {   /* Twin pieces: same vertex positions with reversed winding and their own texture mapping (the menu
+                   alien's teeth: pieces 6/10, 7/11 are the outside and the inside). Drawn double-sided they lie on
+                   top of each other, the later one wins and rounding makes them trade pixels; stock culls back
+                   faces there (D3DCULL_CCW). Cull only pieces that have such a twin. */
+                static const uint8_t *tv[64]; static uint32_t tn[64], tt[64];
+                uint32_t q;
+                pcull = 0;
+                if (pi < 64) { tv[pi] = verts; tn[pi] = nverts; tt[pi] = ntris; }
+                for (q = 0; q < npieces && q < 64 && g_twin_cull; q++) {
+                    const uint8_t *pq;
+                    uint32_t nq, k3;
+                    if (q == pi) continue;
+                    if (q < pi) { pq = tv[q]; nq = tn[q]; if (tt[q] != ntris) continue; }
+                    else {
+                        const uint8_t *pc2 = RDPTR(pieces, q * 4);
+                        if (!readable(pc2, 0x1C) || RD32(pc2, 0x18) != ntris) continue;
+                        pq = RDPTR(pc2, 0x04); nq = RD32(pc2, 0x08);
+                    }
+                    if (nq != nverts || pq == verts || !readable(pq, nverts * 0x20)) continue;
+                    for (k3 = 0; k3 < nverts; k3++) {
+                        const float *a3 = (const float *)(pq + k3 * 0x20 + 8), *b3 = (const float *)(verts + k3 * 0x20 + 8);
+                        if (fabsf(a3[0] - b3[0]) + fabsf(a3[1] - b3[1]) + fabsf(a3[2] - b3[2]) > 0.01f) break;
+                    }
+                    if (k3 == nverts) { pcull = g_twin_cull; break; }
+                }
+            }
             list[nd].tex = tex;
             list[nd].env = penv;
+            list[nd].cull = pcull;
             list[nd].first = nv_out;
             list[nd].blend = mblend;
             for (ti = 0; ti < ntris; ti++) {
@@ -2867,12 +2933,16 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
         ID3D11DeviceContext_RSSetState(g_ctx, g_rast);
     }
-    int envon = 0;
+    int envon = 0, rcull = 0;
     for (i = 0; i < nd; i++) {
         ID3D11ShaderResourceView *srv[2];
         if (list[i].blend) { ntrans++; continue; }
         srv[0] = list[i].tex ? list[i].tex->srv : g_white_srv;
         srv[1] = list[i].env ? list[i].env->srv : g_white_srv;
+        if (list[i].cull != rcull) {
+            rcull = list[i].cull;
+            ID3D11DeviceContext_RSSetState(g_ctx, rcull && g_rast_cull[rcull - 1] ? g_rast_cull[rcull - 1] : g_rast);
+        }
         if ((list[i].env != NULL) != envon && g_ps_mse) {
             envon = list[i].env != NULL;
             ID3D11DeviceContext_PSSetShader(g_ctx, envon ? g_ps_mse : (g_ps_ms ? g_ps_ms : g_ps3d), NULL, 0);
@@ -2881,6 +2951,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         ID3D11DeviceContext_Draw(g_ctx, list[i].count, list[i].first);
     }
     ID3D11DeviceContext_PSSetShader(g_ctx, g_ps3d, NULL, 0);
+    if (rcull) ID3D11DeviceContext_RSSetState(g_ctx, g_rast);
     if (ntrans) {   /* translucent and additive models: after the solid ones, depth test without writes */
         int cur = -1;
         static int tlog;
