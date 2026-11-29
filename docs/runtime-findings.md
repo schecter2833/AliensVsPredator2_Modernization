@@ -266,3 +266,9 @@ Mode 3 is now the default:
 ## Model alpha test
 
 The stock renderer sets `ALPHAREF` per texture when binding it (render state 0x18 from texture `+0x16`, `FUN_10007a89`) and uses `ALPHAFUNC GREATER`. With the usual reference of 0, only fully transparent texels are cut. That is why the alien's teeth have gaps while skins with low but non-zero alpha stay visible. Solid model pieces now clip at alpha 0.002 instead of 0.5 (which lost heads) or not at all (which drew the teeth gaps as solid triangles).
+
+The swap log showed that in a1s1's facehugger room the VisBSP copy has the same texture as the main polygon; the improvement there comes from the copy's texture mapping. In the a1s1 intro cutscene, the landing pad's sloped walls swap to a different texture (VisBSP 256×256 over main 64×64), and the stock look is the main world's. So mode 3 now pairs polygons only when the textures are equal. Where they differ, the main polygon draws and the VisBSP copy is skipped.
+
+DTX command strings seen so far: "rkey 0 0 0;alpharef 128;". These are colour-keyed textures cut at 128, which is what the alien's teeth need.
+
+32-bit textures that arrive with a short mip chain get the remaining levels built with a box filter (`avp2m_genmips`). The menu alien head shimmered as it moved.

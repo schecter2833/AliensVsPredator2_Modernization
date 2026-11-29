@@ -166,6 +166,7 @@ typedef struct RTexture {
     struct RTexture *next;
 } RTexture;
 static RTexture *g_textures;
+static int g_gen_mips = 1;   /* cvar avp2m_genmips: complete short mip chains of 32-bit textures */
 
 typedef struct DrawBatch { RTexture *tex; void *shared; int lmpage; int bsp; UINT first, count; int trans; int tool; } DrawBatch;
 
@@ -985,6 +986,8 @@ static RTexture *create_texture(void *shared)
     D3D11_TEXTURE2D_DESC desc;
     D3D11_SUBRESOURCE_DATA init[16];
     RTexture *rt = NULL;
+    void *genmem[16];
+    int ngenmem = 0;
 
     if (!g_dev || !readable(shared, 0x10)) return NULL;
     td = (const uint8_t *)((PFN_GetTexture)(void *)g_rs->engine_callbacks[1])(shared, &flag);
@@ -1045,6 +1048,42 @@ static RTexture *create_texture(void *shared)
                            (unsigned long)RD32(td, 0xCC + 12), (unsigned long)RD32(td, 0xCC + 8),
                            (unsigned long)RD32(td, 0xCC), (unsigned long)RD32(td, 0xD0));
         goto done;
+    }
+    {   /* 32-bit textures that come with a short mip chain (often one level): build the rest on the CPU
+           with a box filter, so minified textures don't shimmer (the alien head on the menu) */
+        uint32_t full = 1, mw0 = w, mh0 = h;
+        static uint32_t ngen;
+        while (mw0 > 1 || mh0 > 1) { full++; mw0 = mw0 > 1 ? mw0 / 2 : 1; mh0 = mh0 > 1 ? mh0 / 2 : 1; }
+        if (fmt == 3 && i < full && full <= 16 && g_gen_mips) {
+            uint32_t lv;
+            for (lv = i; lv < full; lv++) {
+                uint32_t pw = w >> (lv - 1), ph = h >> (lv - 1), cw, ch, x, y;
+                const uint8_t *src = (const uint8_t *)init[lv - 1].pSysMem;
+                uint32_t sp = init[lv - 1].SysMemPitch;
+                uint8_t *dst;
+                if (!pw) pw = 1;
+                if (!ph) ph = 1;
+                cw = pw > 1 ? pw / 2 : 1; ch = ph > 1 ? ph / 2 : 1;
+                dst = (uint8_t *)malloc((size_t)cw * ch * 4);
+                if (!dst) break;
+                for (y = 0; y < ch; y++) for (x = 0; x < cw; x++) {
+                    uint32_t x0 = x * 2 < pw ? x * 2 : pw - 1, x1 = x * 2 + 1 < pw ? x * 2 + 1 : pw - 1;
+                    uint32_t y0 = y * 2 < ph ? y * 2 : ph - 1, y1 = y * 2 + 1 < ph ? y * 2 + 1 : ph - 1;
+                    int c;
+                    for (c = 0; c < 4; c++)
+                        dst[(y * cw + x) * 4 + c] = (uint8_t)((src[y0 * sp + x0 * 4 + c] + src[y0 * sp + x1 * 4 + c] +
+                                                               src[y1 * sp + x0 * 4 + c] + src[y1 * sp + x1 * 4 + c] + 2) / 4);
+                }
+                init[lv].pSysMem = dst;
+                init[lv].SysMemPitch = cw * 4;
+                init[lv].SysMemSlicePitch = 0;
+                genmem[ngenmem++] = dst;
+            }
+            if (lv > i) {
+                if (ngen++ < 5) rlog("texture %lux%lu: engine gave %lu of %lu mip levels, built the rest", (unsigned long)w, (unsigned long)h, (unsigned long)i, (unsigned long)full);
+                i = lv;
+            }
+        }
     }
     memset(&desc, 0, sizeof desc);
     desc.Width = w;
@@ -1123,6 +1162,7 @@ static RTexture *create_texture(void *shared)
     g_textures = rt;
     *(void **)((uint8_t *)shared + 0x0C) = rt;
 done:
+    while (ngenmem > 0) free(genmem[--ngenmem]);
     if (td) ((PFN_FreeTexture)(void *)g_rs->engine_callbacks[2])(shared);
     return rt;
 }
@@ -1320,6 +1360,7 @@ static uint64_t *g_vkeys;          /* main-world corner keys */
 static const uint8_t **g_vpoly;    /* main-world polygon per key */
 static uint32_t g_vkey_cap;
 static uint64_t *g_vvkeys;         /* VisBSP corner keys */
+static const uint8_t **g_vvtex;    /* VisBSP surface texture handle per key */
 static uint32_t g_vvkey_cap;
 static LMInfo *g_lmi;              /* lightmap frame of main-world polygons, by polygon pointer */
 static uint32_t g_lmi_cap;
@@ -1373,8 +1414,8 @@ static const LMInfo *lmi_get(const uint8_t *poly)
 }
 static void vkeys_free(void)
 {
-    free(g_vkeys); free(g_vpoly); free(g_vvkeys); free(g_lmi);
-    g_vkeys = NULL; g_vpoly = NULL; g_vvkeys = NULL; g_lmi = NULL;
+    free(g_vkeys); free(g_vpoly); free(g_vvkeys); free(g_vvtex); free(g_lmi);
+    g_vkeys = NULL; g_vpoly = NULL; g_vvkeys = NULL; g_vvtex = NULL; g_lmi = NULL;
     g_vkey_cap = g_vvkey_cap = g_lmi_cap = 0;
 }
 static uint32_t pow2_at_least(uint32_t n) { uint32_t c = 1024; while (c < n) c *= 2; return c; }
@@ -1419,7 +1460,8 @@ static void vkeys_build(const uint8_t *list, uint32_t nbsp)
                     if (!readable(pp, 12)) continue;
                     if (pass == 0) { if (info & 0x10) nmain++; else nvis++; }
                     else if (info & 0x10) kset_add(g_vkeys, g_vpoly, g_vkey_cap, vkey(pp, plane), poly);
-                    else kset_add(g_vvkeys, NULL, g_vvkey_cap, vkey(pp, plane), NULL);
+                    else kset_add(g_vvkeys, g_vvtex, g_vvkey_cap, vkey(pp, plane),
+                                  readable(RDPTR(poly, 0x2C), 0x30) ? (const uint8_t *)(uintptr_t)RD32(RDPTR(poly, 0x2C), 0x2C) : NULL);
                 }
             }
         }
@@ -1431,8 +1473,9 @@ static void vkeys_build(const uint8_t *list, uint32_t nbsp)
             g_vkeys = (uint64_t *)calloc(g_vkey_cap, sizeof *g_vkeys);
             g_vpoly = (const uint8_t **)calloc(g_vkey_cap, sizeof *g_vpoly);
             g_vvkeys = (uint64_t *)calloc(g_vvkey_cap, sizeof *g_vvkeys);
+            g_vvtex = (const uint8_t **)calloc(g_vvkey_cap, sizeof *g_vvtex);
             g_lmi = (LMInfo *)calloc(g_lmi_cap, sizeof *g_lmi);
-            if (!g_vkeys || !g_vpoly || !g_vvkeys || !g_lmi) { vkeys_free(); return; }
+            if (!g_vkeys || !g_vpoly || !g_vvkeys || !g_vvtex || !g_lmi) { vkeys_free(); return; }
         }
     }
 }
@@ -1457,12 +1500,16 @@ static const uint8_t *visbsp_match(const uint8_t *vlist, uint32_t nv, const floa
     return bp ? bp : (const uint8_t *)1;
 }
 /* main-world polygon whose corners are mostly VisBSP corners (the VisBSP draws it instead) */
-static int main_covered(const uint8_t *vlist, uint32_t nv, const float *plane)
+static int main_covered(const uint8_t *vlist, uint32_t nv, const float *plane, uint32_t tex)
 {
+    /* only by VisBSP corners of a surface with the same texture: where the textures differ the stock
+       look is the main world's (AVP2 a1s1 cutscene landing pad walls) */
     uint32_t k, hit = 0;
+    int h;
     for (k = 0; k < nv; k++) {
         const float *pp = (const float *)RDPTR(vlist + k * 0x18, 0);
-        if (readable(pp, 12) && kset_find(g_vvkeys, g_vvkey_cap, vkey(pp, plane)) >= 0) hit++;
+        if (readable(pp, 12) && (h = kset_find(g_vvkeys, g_vvkey_cap, vkey(pp, plane))) >= 0 &&
+            (uint32_t)(uintptr_t)g_vvtex[h] == tex) hit++;
     }
     return hit * 2 >= nv;
 }
@@ -1770,11 +1817,12 @@ static void build_world(RenderContext *rc)
 {
     const uint8_t *world = (const uint8_t *)rc->world;
     const uint8_t *list;
-    uint32_t nbsp, b, total_polys = 0, skipped = 0, hidden = 0, untextured = 0, visdup = 0, visdraw = 0, viscov = 0, visborrow = 0, flatuv[3] = { 0, 0, 0 };
+    uint32_t nbsp, b, total_polys = 0, skipped = 0, hidden = 0, untextured = 0, visdup = 0, visdraw = 0, viscov = 0, visborrow = 0, vistexdiff = 0, flatuv[3] = { 0, 0, 0 };
     int draw_untextured = cvar_int("avp2m_untextured", 0);   /* 1: draw texture-less surfaces white */
     g_shadow_lm = cvar_int("avp2m_shadowlm", 3);
     g_world_trans = cvar_int("avp2m_worldtrans", 1);
     g_shadow_first = cvar_int("avp2m_shadowfirst", 0);
+    g_gen_mips = cvar_int("avp2m_genmips", 1);
     {   /* LightSaturate is the stock renderer's own console variable; same name, same default */
         const char *ls = cvar_string("LightSaturate");
         float v = (ls && *ls) ? (float)atof(ls) : 1.0f;
@@ -1914,9 +1962,13 @@ static void build_world(RenderContext *rc)
             if (RD32(bsp, 0x48) & 0x20) {   /* VisBSP */
                 const uint8_t *m = g_visbsp_mode >= 2 ? visbsp_match(vlist, nv, plane) : NULL;
                 if (g_visbsp_mode == 0 || (g_visbsp_mode == 2 && m)) { visdup++; continue; }
-                if (g_visbsp_mode == 3 && m && m != (const uint8_t *)1) borrow = m;
+                if (g_visbsp_mode == 3 && m && m != (const uint8_t *)1) {
+                    const uint8_t *ms = RDPTR(m, 0x2C);
+                    if (readable(ms, 0x30) && RD32(ms, 0x2C) != RD32(surface, 0x2C)) { visdup++; vistexdiff++; continue; }
+                    borrow = m;
+                }
                 visdraw++;
-            } else if (g_visbsp_mode == 3 && (RD32(bsp, 0x48) & 0x10) && main_covered(vlist, nv, plane)) {
+            } else if (g_visbsp_mode == 3 && (RD32(bsp, 0x48) & 0x10) && main_covered(vlist, nv, plane, RD32(surface, 0x2C))) {
                 covered = 1;   /* lightmap still placed (the VisBSP borrows it), triangles not emitted */
             }
             /* lit = lightmapped, vertex-lit, flat-shaded or fullbright; the water/occluder tool brushes
@@ -2188,8 +2240,9 @@ static void build_world(RenderContext *rc)
              (unsigned long)n, (unsigned long)rc->nbatches, (unsigned long)ntex,
              (unsigned long)hidden, (unsigned long)untextured, (unsigned long)skipped);
         rlog("world: VisBSP mode %d: %lu polygons drawn (%lu lit with a main-world lightmap), %lu skipped; "
-             "%lu main-world polygons drawn by the VisBSP instead",
-             g_visbsp_mode, (unsigned long)visdraw, (unsigned long)visborrow, (unsigned long)visdup, (unsigned long)viscov);
+             "%lu main-world polygons drawn by the VisBSP instead; %lu VisBSP copies skipped for a different texture",
+             g_visbsp_mode, (unsigned long)visdraw, (unsigned long)visborrow, (unsigned long)visdup, (unsigned long)viscov,
+             (unsigned long)vistexdiff);
         rlog("world: polygons with flat texture coordinates: main %lu, VisBSP %lu, other %lu",
              (unsigned long)flatuv[0], (unsigned long)flatuv[1], (unsigned long)flatuv[2]);
     {
