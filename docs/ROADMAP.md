@@ -26,7 +26,6 @@ Client-side only, so no effect on multiplayer.
 - [x] Clean-room header: `src/renderer/render_struct.h`
 - [x] Logging proxy renderer (`src/trace/`, `avp2m_trace.ren`) for both games
 - [x] Collect trace logs from AVP2 and Primal Hunt; confirm slots 2, 3, 5, 6, 33 ([runtime-findings.md](runtime-findings.md))
-- [ ] Decide how to serve `GetHook("LPDIRECTDRAW")` / `GetHook("BACKBUFFER")` (find the feature that uses them)
 - [x] Survive focus loss / alt-tab in fullscreen: the engine's deactivate handling (renderer Term, then exit) is skipped for our borderless fullscreen (`avp2m_keepalive`); make alt-tab painless
 - [ ] Own window placement in windowed mode (stock engine puts the window mostly off-screen on wide displays)
 - [x] Reverse `GetSupportedModes` / `FreeModeList` and how the engine enumerates `*.ren`
@@ -38,7 +37,8 @@ Client-side only, so no effect on multiplayer.
   - Reference: [AVP2-Reconstructed](https://github.com/lemiur/AVP2-Reconstructed) (GPL-2.0) is a byte-matching decompilation of AVP2 1.0.9.6's lithtech.exe with its d3d.ren alongside: the authority for AVP2 engine structures and stock behaviour
   - Reference: [avp2src](https://github.com/nolffan/avp2src) reconstructs the Primal Hunt engine and d3d.ren from source (`src/engine/d3d/ph/`) and has a D3D9 port of the renderer (`src/modern/render/`); its findings are cross-checked against AVP2's d3d.ren before use
   - [ ] Check other levels after the render-vertex-count, Hor+ and `Saturate` changes
-- [ ] Video playback (the engine asks for DirectDraw hooks)
+- [ ] Video playback (the engine asks for DirectDraw hooks): DirectDraw stand-ins for the Bink player written (`avp2m_video`), to be checked in game
+- [x] Decide how to serve `GetHook("LPDIRECTDRAW")` / `GetHook("BACKBUFFER")`: they are the Bink movie player's (see runtime-findings.md)
 - [x] Native widescreen and Hor+ FOV, done in the renderer (`avp2m_widescreen`): the game still picks a 4:3 mode, the game target is made as wide as the window, full-screen 3D scenes fill it with a wider horizontal FOV, and menus/HUD stay 4:3 in the middle
 - [x] HUD elements anchored to the screen edges in widescreen (`avp2m_hudedges`): 2D blits after a full-screen scene are grouped into elements (glyph runs from one surface on one line) and moved to the left/right edge when they sit in the outer part of the 4:3 screen; full-screen overlays stretch to the full width. Checked with the Primal Hunt corporate and predator HUDs
 - [x] Primal Hunt predator `exp1s1` "white sky": it was 310 texture-less blocker surfaces (surface flags 0x01000160, texture handle 0) drawn white in front of the sky. They are now skipped (`avp2m_untextured 1` draws them). Other tested levels have 0-5 such surfaces

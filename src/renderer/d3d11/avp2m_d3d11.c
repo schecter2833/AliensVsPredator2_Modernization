@@ -5405,11 +5405,243 @@ static int __cdecl r_render_scene(void *scene)
 }
 static void __cdecl r_render_command(int argc, char **argv) { (void)argc; (void)argv; }
 
+/* ------------------------------------------------------------------ */
+/* Video playback: DirectDraw stand-ins for the engine's Bink player     */
+/* ------------------------------------------------------------------ */
+/* The engine plays movies (the logos, cutscenes) through Bink (AVP2-Reconstructed kernel/sys/win/
+ * binkvideomgrimpl.cpp): GetHook("LPDIRECTDRAW") gives an IDirectDraw7 to ask GetDisplayMode of and
+ * CreateSurface a movie surface with; each frame it Locks that surface, Bink decodes into it, and it
+ * Blts (full screen) or BltFasts (centred) it onto GetHook("BACKBUFFER"), in the engine's screen
+ * coordinates; the engine then flips. Here both are small objects with the DirectDraw vtable layout
+ * (the design of avp2src's src/modern/render/mr_movie.cpp): the movie surface is system memory in
+ * X8R8G8B8, and a Blt onto the back buffer uploads it and draws it into the game target. Calls the player
+ * doesn't make answer E_NOTIMPL with the right argument count (COM methods are stdcall). */
+#define DD_OK_ 0
+#define DD_NOTIMPL_ ((HRESULT)0x80004001L)
+#define DD_INVALID_ ((HRESULT)0x80070057L)
+#define DDBLT_COLORFILL_ 0x00000400u
+
+typedef struct DDPixFmt { uint32_t size, flags, fourcc, bits, rmask, gmask, bmask, amask; } DDPixFmt;
+typedef struct DDSurfDesc {            /* DDSURFACEDESC2, 0x7C bytes */
+    uint32_t size, flags, height, width;
+    int32_t pitch;
+    uint32_t backbuffers, mipmaps, alphabits, reserved;
+    void *surface;
+    uint32_t ck[8];
+    DDPixFmt pf;                       /* 0x48 */
+    uint32_t caps[4];                  /* 0x68 */
+    uint32_t stage;                    /* 0x78 */
+} DDSurfDesc;
+typedef struct MovieSurf {
+    void **vtbl;
+    LONG refs;
+    int backbuffer;
+    uint32_t w, h;
+    uint32_t *pix;                     /* X8R8G8B8, pitch w * 4 */
+} MovieSurf;
+
+static MovieSurf g_mv_back;
+static ID3D11Texture2D *g_mv_tex;
+static ID3D11ShaderResourceView *g_mv_srv;
+static uint32_t g_mv_tw, g_mv_th, g_mv_frames;
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#define DD_STUB(n, args) static HRESULT __stdcall dd_stub##n args { return DD_NOTIMPL_; }
+DD_STUB(0, (void *a)) DD_STUB(1, (void *a, void *b)) DD_STUB(2, (void *a, void *b, void *c))
+DD_STUB(3, (void *a, void *b, void *c, void *d)) DD_STUB(4, (void *a, void *b, void *c, void *d, void *e))
+DD_STUB(5, (void *a, void *b, void *c, void *d, void *e, void *f))
+#undef DD_STUB
+#pragma GCC diagnostic pop
+static HRESULT __stdcall dd_qi(void *p, void *iid, void **out) { (void)p; (void)iid; if (out) *out = NULL; return (HRESULT)0x80004002L; }
+static ULONG __stdcall mv_addref(void *p) { return (ULONG)InterlockedIncrement(&((MovieSurf *)p)->refs); }
+static ULONG __stdcall mv_release(void *p)
+{
+    MovieSurf *s = (MovieSurf *)p;
+    LONG n;
+    if (s->backbuffer) return 1;
+    n = InterlockedDecrement(&s->refs);
+    if (n <= 0) { free(s->pix); free(s); return 0; }
+    return (ULONG)n;
+}
+static void mv_pixfmt(DDPixFmt *f)
+{
+    memset(f, 0, sizeof *f);
+    f->size = sizeof *f; f->flags = 0x40;   /* DDPF_RGB */
+    f->bits = 32; f->rmask = 0x00FF0000u; f->gmask = 0x0000FF00u; f->bmask = 0x000000FFu;
+}
+static void mv_desc(const MovieSurf *s, DDSurfDesc *d)
+{
+    uint32_t sz = d->size ? d->size : (uint32_t)sizeof *d;
+    memset(d, 0, sz < sizeof *d ? sz : sizeof *d);
+    d->size = sz;
+    d->flags = 0x1 | 0x2 | 0x4 | 0x8 | 0x1000;   /* CAPS, HEIGHT, WIDTH, PITCH, PIXELFORMAT */
+    d->width = s->backbuffer ? g_w : s->w;
+    d->height = s->backbuffer ? g_h : s->h;
+    d->pitch = (int32_t)(d->width * 4);
+    mv_pixfmt(&d->pf);
+}
+
+/* Upload the movie frame and draw it into the game target at dst (engine screen pixels). */
+static void mv_draw(MovieSurf *src, const RECT *dst, const RECT *sr)
+{
+    D3D11_BOX box;
+    if (!g_dev || !g_ctx || !src || src->backbuffer || !src->pix) return;
+    if (!g_mv_tex || g_mv_tw != src->w || g_mv_th != src->h) {
+        D3D11_TEXTURE2D_DESC td;
+        SAFE_RELEASE(g_mv_srv, ID3D11ShaderResourceView);
+        SAFE_RELEASE(g_mv_tex, ID3D11Texture2D);
+        memset(&td, 0, sizeof td);
+        td.Width = src->w; td.Height = src->h; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8X8_UNORM; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &g_mv_tex))) { g_mv_tex = NULL; return; }
+        if (FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)g_mv_tex, NULL, &g_mv_srv))) {
+            SAFE_RELEASE(g_mv_tex, ID3D11Texture2D);
+            return;
+        }
+        g_mv_tw = src->w; g_mv_th = src->h;
+        rlog("video: %lux%lu movie surface", (unsigned long)src->w, (unsigned long)src->h);
+    }
+    flush_batch();
+    box.left = 0; box.top = 0; box.front = 0; box.right = src->w; box.bottom = src->h; box.back = 1;
+    ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)g_mv_tex, 0, &box, src->pix, src->w * 4, 0);
+    begin_game_pass();
+    push_quad(g_mv_srv, OPT2D_SOLID, (float)dst->left, (float)dst->top, (float)dst->right, (float)dst->bottom,
+              (float)sr->left / (float)src->w, (float)sr->top / (float)src->h,
+              (float)sr->right / (float)src->w, (float)sr->bottom / (float)src->h, 0xFFFFFFFFu);
+    flush_batch();
+    g_mv_frames++;
+}
+
+static HRESULT __stdcall mv_blt(void *p, RECT *pdst, void *psrc, RECT *psr, DWORD flags, void *fx)
+{
+    MovieSurf *s = (MovieSurf *)p, *from = (MovieSurf *)psrc;
+    RECT sr, dst;
+    if (flags & DDBLT_COLORFILL_) {
+        uint32_t col = fx ? *(uint32_t *)((uint8_t *)fx + 0x50) : 0;   /* DDBLTFX dwFillColor */
+        if (s->backbuffer) {
+            float c[3];   /* r_clear takes 0..255 floats */
+            LTRect r;
+            c[0] = (float)((col >> 16) & 255); c[1] = (float)((col >> 8) & 255); c[2] = (float)(col & 255);
+            r.left = pdst ? pdst->left : 0; r.top = pdst ? pdst->top : 0;
+            r.right = pdst ? pdst->right : (int32_t)g_w; r.bottom = pdst ? pdst->bottom : (int32_t)g_h;
+            r_clear(&r, 1, c);
+        } else if (s->pix) {
+            uint32_t x, y, x0 = 0, y0 = 0, x1 = s->w, y1 = s->h;
+            if (pdst) {
+                x0 = pdst->left < 0 ? 0 : (uint32_t)pdst->left; y0 = pdst->top < 0 ? 0 : (uint32_t)pdst->top;
+                x1 = (uint32_t)pdst->right < s->w ? (uint32_t)pdst->right : s->w;
+                y1 = (uint32_t)pdst->bottom < s->h ? (uint32_t)pdst->bottom : s->h;
+            }
+            for (y = y0; y < y1; y++) for (x = x0; x < x1; x++) s->pix[y * s->w + x] = col;
+        }
+        return DD_OK_;
+    }
+    if (!s->backbuffer || !from || from->backbuffer) return DD_NOTIMPL_;
+    sr.left = 0; sr.top = 0; sr.right = (LONG)from->w; sr.bottom = (LONG)from->h;
+    dst.left = 0; dst.top = 0; dst.right = (LONG)g_w; dst.bottom = (LONG)g_h;
+    if (psr) sr = *psr;
+    if (pdst) dst = *pdst;
+    mv_draw(from, &dst, &sr);
+    return DD_OK_;
+}
+static HRESULT __stdcall mv_bltfast(void *p, DWORD x, DWORD y, void *psrc, RECT *psr, DWORD flags)
+{
+    MovieSurf *s = (MovieSurf *)p, *from = (MovieSurf *)psrc;
+    RECT sr, dst;
+    (void)flags;
+    if (!s->backbuffer || !from || from->backbuffer) return DD_NOTIMPL_;
+    sr.left = 0; sr.top = 0; sr.right = (LONG)from->w; sr.bottom = (LONG)from->h;
+    if (psr) sr = *psr;
+    dst.left = (LONG)x; dst.top = (LONG)y; dst.right = (LONG)x + (sr.right - sr.left); dst.bottom = (LONG)y + (sr.bottom - sr.top);
+    mv_draw(from, &dst, &sr);
+    return DD_OK_;
+}
+static HRESULT __stdcall mv_getdesc(void *p, void *d) { if (!d) return DD_INVALID_; mv_desc((MovieSurf *)p, (DDSurfDesc *)d); return DD_OK_; }
+static HRESULT __stdcall mv_getpf(void *p, void *f) { (void)p; if (!f) return DD_INVALID_; mv_pixfmt((DDPixFmt *)f); return DD_OK_; }
+static HRESULT __stdcall mv_lock(void *p, RECT *r, void *d, DWORD flags, void *ev)
+{
+    MovieSurf *s = (MovieSurf *)p;
+    DDSurfDesc *sd = (DDSurfDesc *)d;
+    (void)r; (void)flags; (void)ev;
+    if (s->backbuffer || !s->pix || !sd) return DD_NOTIMPL_;
+    mv_desc(s, sd);
+    sd->flags |= 0x800;   /* DDSD_LPSURFACE */
+    sd->surface = s->pix;
+    return DD_OK_;
+}
+static HRESULT __stdcall mv_unlock(void *p, void *r) { (void)p; (void)r; return DD_OK_; }
+static HRESULT __stdcall mv_ok0(void *p) { (void)p; return DD_OK_; }
+
+static void *g_mv_surf_vtbl[49] = {
+    (void *)dd_qi, (void *)mv_addref, (void *)mv_release,
+    (void *)dd_stub1, (void *)dd_stub1,                 /* AddAttachedSurface, AddOverlayDirtyRect */
+    (void *)mv_blt, (void *)dd_stub3, (void *)mv_bltfast,   /* Blt, BltBatch, BltFast */
+    (void *)dd_stub2, (void *)dd_stub2, (void *)dd_stub3,   /* DeleteAttachedSurface, EnumAttachedSurfaces, EnumOverlayZOrders */
+    (void *)dd_stub2, (void *)dd_stub2, (void *)dd_stub1,   /* Flip, GetAttachedSurface, GetBltStatus */
+    (void *)dd_stub1, (void *)dd_stub1, (void *)dd_stub2,   /* GetCaps, GetClipper, GetColorKey */
+    (void *)dd_stub1, (void *)dd_stub1, (void *)dd_stub2,   /* GetDC, GetFlipStatus, GetOverlayPosition */
+    (void *)dd_stub1, (void *)mv_getpf, (void *)mv_getdesc, /* GetPalette, GetPixelFormat, GetSurfaceDesc */
+    (void *)dd_stub2, (void *)mv_ok0, (void *)mv_lock,      /* Initialize, IsLost, Lock */
+    (void *)dd_stub1, (void *)mv_ok0, (void *)dd_stub1,     /* ReleaseDC, Restore, SetClipper */
+    (void *)dd_stub2, (void *)dd_stub2, (void *)dd_stub1,   /* SetColorKey, SetOverlayPosition, SetPalette */
+    (void *)mv_unlock, (void *)dd_stub5, (void *)dd_stub1,  /* Unlock, UpdateOverlay, UpdateOverlayDisplay */
+    (void *)dd_stub2, (void *)dd_stub1, (void *)dd_stub1,   /* UpdateOverlayZOrder, GetDDInterface, PageLock */
+    (void *)dd_stub1, (void *)dd_stub2, (void *)dd_stub4,   /* PageUnlock, SetSurfaceDesc, SetPrivateData */
+    (void *)dd_stub3, (void *)dd_stub1, (void *)dd_stub1,   /* GetPrivateData, FreePrivateData, GetUniquenessValue */
+    (void *)dd_stub0, (void *)dd_stub1, (void *)dd_stub1,   /* ChangeUniquenessValue, SetPriority, GetPriority */
+    (void *)dd_stub1, (void *)dd_stub1,                     /* SetLOD, GetLOD */
+};
+
+static ULONG __stdcall dd_addref(void *p) { (void)p; return 2; }
+static ULONG __stdcall dd_release(void *p) { (void)p; return 1; }
+static HRESULT __stdcall dd_create_surface(void *p, void *desc, void **out, void *outer)
+{
+    const DDSurfDesc *d = (const DDSurfDesc *)desc;
+    MovieSurf *s;
+    (void)p; (void)outer;
+    if (!d || !out) return DD_INVALID_;
+    *out = NULL;
+    if (!(d->flags & 0x4) || !(d->flags & 0x2) || !d->width || !d->height || d->width > 4096 || d->height > 4096)
+        return DD_INVALID_;
+    s = (MovieSurf *)calloc(1, sizeof *s);
+    if (!s) return (HRESULT)0x8007000EL;
+    s->vtbl = g_mv_surf_vtbl; s->refs = 1; s->w = d->width; s->h = d->height;
+    s->pix = (uint32_t *)calloc((size_t)d->width * d->height, 4);
+    if (!s->pix) { free(s); return (HRESULT)0x8007000EL; }
+    *out = s;
+    return DD_OK_;
+}
+static HRESULT __stdcall dd_get_display_mode(void *p, void *d) { (void)p; if (!d) return DD_INVALID_; mv_desc(&g_mv_back, (DDSurfDesc *)d); return DD_OK_; }
+
+static void *g_mv_dd_vtbl[30] = {
+    (void *)dd_qi, (void *)dd_addref, (void *)dd_release,
+    (void *)mv_ok0, (void *)dd_stub3, (void *)dd_stub4,          /* Compact, CreateClipper, CreatePalette */
+    (void *)dd_create_surface, (void *)dd_stub2, (void *)dd_stub4,   /* CreateSurface, DuplicateSurface, EnumDisplayModes */
+    (void *)dd_stub4, (void *)mv_ok0, (void *)dd_stub2,          /* EnumSurfaces, FlipToGDISurface, GetCaps */
+    (void *)dd_get_display_mode, (void *)dd_stub2, (void *)dd_stub1, /* GetDisplayMode, GetFourCCCodes, GetGDISurface */
+    (void *)dd_stub1, (void *)dd_stub1, (void *)dd_stub1,        /* GetMonitorFrequency, GetScanLine, GetVerticalBlankStatus */
+    (void *)dd_stub1, (void *)mv_ok0, (void *)dd_stub2,          /* Initialize, RestoreDisplayMode, SetCooperativeLevel */
+    (void *)dd_stub5, (void *)dd_stub2, (void *)dd_stub3,        /* SetDisplayMode, WaitForVerticalBlank, GetAvailableVidMem */
+    (void *)dd_stub2, (void *)mv_ok0, (void *)mv_ok0,            /* GetSurfaceFromDC, RestoreAllSurfaces, TestCooperativeLevel */
+    (void *)dd_stub2, (void *)dd_stub3, (void *)dd_stub2,        /* GetDeviceIdentifier, StartModeTest, EvaluateMode */
+};
+static struct { void **vtbl; } g_mv_dd = { g_mv_dd_vtbl };
+
 static void *__cdecl r_get_hook(const char *name)
 {
     static int logged;
-    if (logged < 4) { rlog("GetHook(%s) -> NULL (video playback not supported yet)", name ? name : "?"); logged++; }
-    return NULL;
+    void *r = NULL;
+    if (name && g_dev && cvar_int("avp2m_video", 1)) {
+        if (!_stricmp(name, "LPDIRECTDRAW")) r = &g_mv_dd;
+        else if (!_stricmp(name, "BACKBUFFER")) {
+            g_mv_back.vtbl = g_mv_surf_vtbl; g_mv_back.refs = 1; g_mv_back.backbuffer = 1;
+            r = &g_mv_back;
+        }
+    }
+    if (logged < 8) { rlog("GetHook(%s) -> %p", name ? name : "?", r); logged++; }
+    return r;
 }
 
 /* The engine resizes its own window after Init (for its old exclusive

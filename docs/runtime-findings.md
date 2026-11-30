@@ -614,3 +614,25 @@ milliseconds (animations and the pistol's fire rate run slow at high frame
 rates), the millisecond engine clock, and a few per-frame amounts in the game
 code (the stop threshold and crouch/ladder damping in CharacterMovement, debris
 bounce, spark chance), which need patches in cshell.dll / object.lto.
+
+## Video playback (Bink through DirectDraw stand-ins)
+
+AVP2 plays its movies through Bink (AVP2-Reconstructed
+`kernel/sys/win/binkvideomgrimpl.cpp`; the client makes its video manager with
+`CreateVideoMgr(this, "BINK")`). InitScreen asks the renderer for
+`GetHook("LPDIRECTDRAW")`, reads `GetDisplayMode` to pick Bink's buffer format,
+creates an offscreen surface of the movie's size and clears it with a COLORFILL
+Blt. UpdateOnScreen gets `GetHook("BACKBUFFER")`, Locks the movie surface, has
+Bink decode a frame into it, and Blts it (PLAYBACK_FULLSCREEN, to the engine's
+screen size) or BltFasts it centred onto the back buffer; the engine then
+flips. Our renderer returned NULL, so movies were skipped (a_open asked four
+times).
+
+The renderer now returns two small objects with the IDirectDraw7 /
+IDirectDrawSurface7 vtable layouts (the design of avp2src's
+`src/modern/render/mr_movie.cpp`): the movie surface is system memory in
+X8R8G8B8 (GetDisplayMode reports 32-bit 0xFF0000/0xFF00/0xFF, so Bink picks
+BINKSURFACE32), and a Blt or BltFast onto the back buffer uploads the frame to
+a texture and draws it into the game target in the engine's screen
+coordinates. Calls the player does not make return E_NOTIMPL with the right
+stdcall argument count. `avp2m_video 0` turns it off.
