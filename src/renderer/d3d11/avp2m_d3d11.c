@@ -188,6 +188,14 @@ static int g_fog_on;
 static int g_screen_pass = 1;
 static int g_spr_light = 1;       /* cvar avp2m_sprlight: sprites lit by the light grid and dynamic lights (unless FLAG_NOLIGHT) */     /* cvar avp2m_screenpass: the scene's light scale / add and world colour */
 static int g_light_add_poly = 1;  /* engine console variable LightAddPoly (stock default 1) */              /* FogEnable (and avp2m_fog), read each level frame */
+static float g_hor_factor = 1.0f;       /* Hor+ widening of the current scene (target width / 4:3 width) */
+static int g_wide_overlays = 1;         /* cvar avp2m_wideoverlay: full-view camera overlays cover the wide screen */
+static int g_vision = 1;          /* cvar avp2m_vision: follow the vision-mode console variables InvertHack and LMFullBright */
+static int g_lm_fullbright;       /* engine console variable LMFullBright (alien Hunting vision): world drawn at texture brightness */
+static int g_invert_hack;         /* engine console variable InvertHack (alien Hunting vision): the scene is inverted at the end */
+static int g_fog_sqrt = 1;        /* cvar avp2m_fogsqrt: stock passes the fog colour through sqrt(c / 512) (d3d_PackSqrtRGB) */
+static ID3D11BlendState *g_blend_invert;   /* INVDESTCOLOR / ZERO, stock d3d_DrawLightScalePoly under InvertHack */
+static ID3D11BlendState *g_blend_override; /* flush_batch uses this instead of g_blend[] when set */
 static float g_fog[12];           /* FogR, G, B, NearZ, FarZ, VFog, VFogMax, VFogMinY, MaxY, MinYVal, MaxYVal, Density */
 static const char *cvar_string(const char *name);
 static int cvar_int(const char *name, int def);
@@ -211,6 +219,18 @@ static void read_fog(void)
         g_parity = par;
     }
     g_light_add_poly = cvar_int("LightAddPoly", 1);
+    g_vision = cvar_int("avp2m_vision", g_parity);
+    g_wide_overlays = cvar_int("avp2m_wideoverlay", 1);
+    g_fog_sqrt = cvar_int("avp2m_fogsqrt", g_parity);
+    {
+        int fb = g_vision && cvar_int("LMFullBright", 0) != 0, inv = g_vision && cvar_int("InvertHack", 0) != 0;
+        static int vlog;
+        if ((fb != g_lm_fullbright || inv != g_invert_hack) && vlog < 40) {
+            vlog++;
+            rlog("vision: LMFullBright %d InvertHack %d", fb, inv);
+        }
+        g_lm_fullbright = fb; g_invert_hack = inv;
+    }
     g_fog_on = cvar_int("FogEnable", 0) != 0 && cvar_int("avp2m_fog", g_parity) != 0;
     {   /* the game's fog and vision console variables, logged when they change (vision modes set them) */
         static char last[160];
@@ -382,7 +402,7 @@ static const char k_hlsl3d[] =
     "    float att = saturate((1 - dot(d, d) / (dlp[k].w * dlp[k].w)) * dlc.w);\n"
     "    l += (2 * dlcol[k].rgb - 1) * att; }\n"
     "  return l * dlc.y; }\n"
-    "float3 wlight(VO i) { if (dlc.z > 0) { float3 D = dyns(i.wp);\n"
+    "float3 wlight(VO i) { if (wcol.w > 0.5) return 1; if (dlc.z > 0) { float3 D = dyns(i.wp);\n"
     "    return (i.c.a > 0.5 ? saturate(lm.Sample(sl, i.luv).rgb * i.c.a + D) * lmscale.x : saturate(i.c.rgb + D * dlc.z)) * wcol.rgb; }\n"
     "  return ((i.c.a > 0.5 ? lm.Sample(sl, i.luv).rgb * lmscale.x * i.c.a : i.c.rgb) + dyn(i.wp)) * wcol.rgb; }\n"
     "VO vs(VI i) { VO o; float4 p = float4(i.p, 1);\n"
@@ -662,6 +682,19 @@ static int create_objects(void)
     make_blend(OPT2D_MULTIPLY2, D3D11_BLEND_DEST_COLOR, D3D11_BLEND_SRC_COLOR,     TRUE);
     make_blend(OPT2D_MASK,      D3D11_BLEND_ZERO,       D3D11_BLEND_INV_SRC_COLOR, TRUE);
     make_blend(OPT2D_MASKADD,   D3D11_BLEND_ONE,        D3D11_BLEND_INV_SRC_COLOR, TRUE);
+    {
+        D3D11_BLEND_DESC d;
+        memset(&d, 0, sizeof d);
+        d.RenderTarget[0].BlendEnable = TRUE;
+        d.RenderTarget[0].SrcBlend = D3D11_BLEND_INV_DEST_COLOR;
+        d.RenderTarget[0].DestBlend = D3D11_BLEND_ZERO;
+        d.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        d.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+        d.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+        d.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        d.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        ID3D11Device_CreateBlendState(g_dev, &d, &g_blend_invert);
+    }
 
     memset(&td, 0, sizeof td);
     td.Width = td.Height = 1;
@@ -814,6 +847,7 @@ static void release_device(void)
     SAFE_RELEASE(g_white_srv, ID3D11ShaderResourceView);
     SAFE_RELEASE(g_white_tex, ID3D11Texture2D);
     for (i = 0; i < OPT2D_BLEND_COUNT; i++) SAFE_RELEASE(g_blend[i], ID3D11BlendState);
+    SAFE_RELEASE(g_blend_invert, ID3D11BlendState);
     SAFE_RELEASE(g_rast, ID3D11RasterizerState);
     SAFE_RELEASE(g_rast_cull[0], ID3D11RasterizerState);
     SAFE_RELEASE(g_rast_cull[1], ID3D11RasterizerState);
@@ -960,7 +994,7 @@ static void flush_batch(void)
         memcpy((Vertex *)m.pData + g_vb_pos, g_batch, n * sizeof(Vertex));
         ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_vb, 0);
         ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &g_batch_srv);
-        ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[g_batch_blend], bf, 0xFFFFFFFFu);
+        ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend_override ? g_blend_override : g_blend[g_batch_blend], bf, 0xFFFFFFFFu);
         ID3D11DeviceContext_Draw(g_ctx, n, g_vb_pos);
         g_vb_pos += n;
     }
@@ -3605,7 +3639,8 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
 typedef struct SprDraw { RTexture *tex; int blend; float depth; UINT first, count; int nodepth; } SprDraw;
 static float g_spr_scale = 1.0f;        /* half size per texel per unit scale: the stock renderer puts the corners at +-texture size (d3d.ren 0x1002e310) */
 static float g_particle_scale = 1.0f;   /* extra particle size multiplier; cvar avp2m_psize x100 */
-static float g_cur_xfov = 1.5708f;      /* horizontal FOV of the current scene (radians) */
+static float g_cur_xfov = 1.5708f;
+static float g_cur_yfov = 1.1781f;      /* vertical FOV of the current scene (radians) */      /* horizontal FOV of the current scene (radians) */
 
 static int cmp_spr(const void *a, const void *b)
 {
@@ -3840,6 +3875,13 @@ static void draw_sprites(const float *campos, const float *cr, const float *cu, 
             }
         }
         if (d < 1.0f && !(fl & 0x08)) continue;
+        if (g_wide_overlays && (fl & 0x40) && g_hor_factor > 1.001f && pos[2] > 0.01f &&
+            fabsf(pos[0]) < 0.01f * pos[2] && fabsf(pos[1]) < 0.01f * pos[2] &&
+            hy >= 0.9f * pos[2] * (float)tan(g_cur_yfov * 0.5)) {
+            /* a camera overlay sized by the game to its 4:3 view (vision modes, the alien's Hunting vignette):
+               widen it with the view so it covers the wide screen, as avp2src's M-1 does in the game code */
+            hx *= g_hor_factor;
+        }
         col = (uint32_t)o[0x94] | ((uint32_t)o[0x95] << 8) | ((uint32_t)o[0x96] << 16) | ((uint32_t)o[0x97] << 24);
         if (g_spr_light && !(fl & 0x200) && g_cur_ctx && g_cur_sd && RD32(g_cur_sd, 0) == 1) {
             /* stock (avp2src mr_SpriteColor): unless FLAG_NOLIGHT, (colour x world colour + dynamic lights) x light grid,
@@ -4403,7 +4445,13 @@ logged_dl:;
     }
     if (fog && g_fog_on) {   /* the level's fog, from the console variables the game sets */
         float *fb = buf + 4 + 8 * MAX_DLIGHTS + 8;
-        fb[0] = g_fog[0] / 255.0f; fb[1] = g_fog[1] / 255.0f; fb[2] = g_fog[2] / 255.0f; fb[3] = 1;
+        int q;
+        for (q = 0; q < 3; q++) {
+            float c = g_fog[q] < 0 ? 0 : g_fog[q] > 255 ? 255 : g_fog[q];
+            fb[q] = g_fog_sqrt ? (float)sqrt(c * 0.001953125) : c / 255.0f;   /* stock: (uint8)(sqrt(c / 512) x 255) */
+            if (fb[q] > 1) fb[q] = 1;
+        }
+        fb[3] = 1;
         fb[4] = g_fog[3]; fb[5] = g_fog[4]; fb[6] = g_fog[5]; fb[7] = g_fog[6];
         fb[8] = g_fog[7]; fb[9] = g_fog[8]; fb[10] = g_fog[9]; fb[11] = g_fog[10];
         fb[12] = g_fog[11] != 0 ? 255.0f / g_fog[11] : 0; fb[13] = campos[0]; fb[14] = campos[1]; fb[15] = campos[2];
@@ -4436,12 +4484,13 @@ logged_dl:;
                 }
             }
             for (k = 0; k < 3; k++) {
-                if (!unit) pb[k] = sc[k] < 0 ? 0 : sc[k] > 2 ? 2 : sc[k];   /* stock: scale x 127.5 in a byte */
+                if (!unit && !g_invert_hack) pb[k] = sc[k] < 0 ? 0 : sc[k] > 2 ? 2 : sc[k];   /* stock: scale x 127.5 in a byte */
                 if (g_light_add_poly) pb[4 + k] = ad[k] < 0.001f ? 0 : ad[k] > 1 ? 1 : ad[k];
                 pb[8 + k] = wc && wc[k] >= 0 && wc[k] < 4 ? wc[k] : 1;
             }
         }
-        pb[3] = pb[7] = pb[11] = 0;
+        pb[3] = pb[7] = 0;
+        pb[11] = g_lm_fullbright ? 1.0f : 0.0f;   /* LMFullBright: no lightmap or vertex-light pass, the texture alone */
     }
     if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_cbdl, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) {
         memcpy(map.pData, buf, sizeof buf);
@@ -4575,6 +4624,8 @@ static void render_world(const uint8_t *sd)
     if (!(xfov > 0.05f && xfov < 3.1f)) xfov = 1.5708f;
     g_cur_xfov = xfov;
     if (!(yfov > 0.05f && yfov < 3.1f)) yfov = 1.1781f;
+    g_cur_yfov = yfov;
+    g_hor_factor = 1.0f;
     if (logged < 3) {
         rlog("scene: pos %d,%d,%d rot %d,%d,%d,%d (x1000) fov %d,%d (mrad) far %d rect %ld,%ld,%ld,%ld",
              (int)pos[0], (int)pos[1], (int)pos[2], (int)(rot[0] * 1000), (int)(rot[1] * 1000),
@@ -4690,6 +4741,7 @@ static void render_world(const uint8_t *sd)
         if (vp.TopLeftX <= 0 && vp.TopLeftY <= 0 && vp.Width >= (float)g_w && vp.Height >= (float)g_h) {
             /* full-screen scene: fill the whole wide target, Hor+ (same vertical FOV, wider horizontal) */
             xfov = 2.0f * (float)atan(tan(xfov * 0.5) * (double)g_tw / (double)g_w);
+            g_hor_factor = (float)g_tw / (float)g_w;
             vp.TopLeftX = 0;
             vp.Width = (float)g_tw;
             write_camera(pos, rot, xfov, yfov, nearz, farz, hdr_on, r, u, f);
@@ -4881,6 +4933,29 @@ static void render_world(const uint8_t *sd)
     write_dlights_f(pos, 0, 1);   /* models are lit on the CPU; fog stays on */
     draw_models(pos, r, u, f);
     draw_sprites(pos, r, u, f);
+
+    if (g_invert_hack && g_blend_invert && rc) {
+        /* InvertHack (alien Hunting vision): stock d3d_DrawLightScalePoly draws, after every object, a
+           quad over the view in the light scale's colour (x 255, not x 127.5) with INVDESTCOLOR / ZERO:
+           the scene becomes scale x (1 - scene). The overlay sprite's white edges turn into a dark vignette. */
+        uint32_t c = 0xFF000000u;
+        int k;
+        for (k = 0; k < 3; k++) {
+            float v = 1.0f;
+            if (g_screen_pass && g_cur_sd && readable(g_cur_sd, 0x80)) {
+                const float *sc = (const float *)(g_cur_sd + 0x50);
+                if (!(sc[0] == 0 && sc[1] == 0 && sc[2] == 0)) v = sc[k] < 0 ? 0 : sc[k] > 1 ? 1 : sc[k];
+            }
+            c |= (uint32_t)(v * 255.0f + 0.5f) << (8 * k);
+        }
+        flush_batch();
+        bind_pipeline_at(hdr_on ? g_hdr_rtv : g_rt_rtv, vp.TopLeftX, vp.Width, vp.TopLeftY + vp.Height, g_samp_point);
+        g_batch_srv = NULL;
+        push_quad(g_white_srv, OPT2D_SOLID, 0, vp.TopLeftY, vp.Width, vp.TopLeftY + vp.Height, 0, 0, 1, 1, c);
+        g_blend_override = g_blend_invert;
+        flush_batch();
+        g_blend_override = NULL;
+    }
 
     if (hdr_on) {   /* tone map the scene into the game target; the HUD is drawn on top later */
         ID3D11ShaderResourceView *none[2] = { NULL, NULL };
