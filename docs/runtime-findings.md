@@ -482,3 +482,32 @@ surface has the lightmap flag and the polygon has its own lightmap; otherwise
 it is drawn with its own vertex colours. Nothing is lent between BSPs. The
 renderer now logs which BSP GetVisBSP returns ("engine vis BSP"), and
 `avp2m_visbsp 4` draws only that one, to compare with mode 3's pairing.
+
+## Alpha test, fullbright and translucency (from avp2src)
+
+- Stock draws the level's polygons with no alpha test and no blending
+  (ph/tagnodes.cpp). Punch-through (ALPHAFUNC GREATER) is switched on only
+  around the chromakey world models and chromakey models, objects with
+  FLAG2_CHROMAKEY (0x2) (ph/drawobjects.cpp d3d_FlushObjectQueues). The
+  renderer cut every world and model texel under the alpha reference, which
+  is what erased zero-alpha head skins and some walls (the `cutpct`/`cut50`
+  workarounds). Now only chromakey objects are alpha-tested
+  (`avp2m_worldatest`, `avp2m_mdlatest`).
+- A 32-bit texture keeps an alpha channel in stock only when its DTX flags
+  ask for 4444 (0x80), 5551 (0x100) or fullbright (1), or with
+  `32BitTextures` (unless it prefers 16-bit, 0x2); otherwise it is 565 and
+  its alpha is ignored. S3TC textures keep theirs. Chromakey objects with an
+  alpha-less texture are therefore not cut either.
+- Fullbright textures (DTX flag 1) get a pass that blends the texture over the
+  lit surface by its alpha, so lamps and screens show at full brightness. The
+  renderer had no fullbright support; it now draws them with `ps_fb`
+  (`avp2m_fullbright`).
+- Translucency: stock blends whole world models whose first polygon's surface
+  has 0x08 (additive with 0x80000), tinted and faded by the object's colour
+  and alpha; the level's own 0x08 surfaces are drawn solid.
+  `avp2m_worldtrans 2` does this; the default stays 1 (every 0x08 surface
+  blended), because the base-AVP2 sweep found that drawing those surfaces
+  solid shows white blotches stock does not have. Those blotches may be
+  main-world polygons stock never draws because it draws GetVisBSP only;
+  `avp2m_visbsp 4` will tell. The translucent pass does not yet use the
+  object's alpha or the additive flag.

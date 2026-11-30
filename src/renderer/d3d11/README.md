@@ -79,12 +79,15 @@ Console variables:
 | `avp2m_saturate` | -1 | Lightmap doubling. -1 follows the engine's `Saturate` console variable (stock: 2 x lightmap x texture when on, the AVP2 default); 0 off, 1 on |
 | `avp2m_rawvc` | 1 | Polygons with no lightmap and no light animation use the vertex colours stored in the level, as stock does. 0: the old fixed grey |
 | `avp2m_vcsat` | -1 | Vertex-lit world colours are doubled when `Saturate` is on, as stock's gouraud ramps are (-1 follows `Saturate`, 0/1 force) |
+| `avp2m_worldatest` | 1 | Alpha-test only world models of visible chromakey objects (FLAG2_CHROMAKEY), as stock; the level itself is solid. 0: the old rule (cut every world texel under half alpha) |
+| `avp2m_mdlatest` | 1 | Alpha-test only chromakey models, as stock. 0: every solid model piece is alpha-tested |
+| `avp2m_fullbright` | 1 | Fullbright textures (DTX flag 1): their bright texels (alpha) drawn over the lit surface, as stock's extra pass |
 | `avp2m_visbsplm` | 1 | VisBSP copies borrow the main-world surface's lightmap. 0 (test): draw them unlit at full texture brightness, as stock draws a surface without lightmap data. 2 (test): use the engine's own vertex colours (vertex +0x14), as stock 0x1002329f does |
 | `avp2m_diag` | 0 | Per-frame traces: the a_open dropship and the `final_pad` lift (diagnostics) |
 | `avp2m_solo` | (empty) | Draw only world BSPs whose name starts with this (diagnostics) |
 | `avp2m_probebsp` | (empty) | Log every polygon of a named BSP at level load: flags, texture, lightmap, light references, corners (diagnostics) |
 | `avp2m_probex` / `y` / `z` / `r` | 0 | Log every polygon within r of a point at level load (diagnostics) |
-| `avp2m_worldtrans` | 1 | Draws transparent-flagged level surfaces (surface flag 0x08: grates, glass, mist and grime overlays) alpha-blended after the solid world; 0 draws them solid with an alpha cut-off (old behaviour). Read at level load. |
+| `avp2m_worldtrans` | 1 | Draws transparent-flagged level surfaces (surface flag 0x08: grates, glass, mist and grime overlays) alpha-blended after the solid world; 0 draws them solid with an alpha cut-off (old behaviour). Read at level load.; 2 (test): as stock, only world models whose first surface has 0x08 are blended, whole |
 | `avp2m_keepalive` | 1 | In fullscreen, keeps the game running when it loses focus (alt-tab) instead of letting the engine shut down and exit. Read at startup. |
 | `avp2m_mousemap` | 1 | Maps Windows mouse positions (menu clicks and hover) from the scaled fullscreen image back to game pixels. Read at startup. |
 | `avp2m_shotms` / `avp2m_shotdelay` / `avp2m_shotmax` | 0 / 0 / 20 | Test runs: screenshot interval in milliseconds (overrides `avp2m_shotevery`), seconds to wait before the first shot, and the most shots to save (up to 999). |
