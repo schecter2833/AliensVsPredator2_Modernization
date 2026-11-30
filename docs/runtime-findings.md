@@ -386,3 +386,17 @@ looked low. The pad's geometry, textures and lightmap coordinates were all
 correct (probe: 459 polygons, seven textures matching the .dat, every
 lightmap coordinate inside its rectangle). Level scenes now use Hor+: keep
 the game's vertical FOV and set xfov = 2·atan(tan(yfov/2)·W/H).
+
+## World polygons: two vertex counts
+
+Each world polygon stores two vertex counts. In the .dat (a_open
+`final_pad`) they are a byte pair per polygon: the low count (summing to the
+header's 1563) and a high count (0 when equal; 3->4, 4->5, 4->6, 5->7 ...).
+In memory, +0x54 is the low count, for the inline vertex list at +0x58, and
++0x56 is the high count, for the list at +0x50 (stock `0x100147b0`,
+`0x10007b41`, and the vertex lighting in `0x1002f780` pick the pair by
+`DAT_1005811c`). The renderer used the +0x50 list with the +0x54 count, so
+every polygon with added (T-junction fix) vertices lost corners: 180 of the
+landing pad's 459 polygons, which left triangular holes through which the
+lift shaft's grating showed. An offline rebuild from the logged corners had
+the same holes. The renderer now uses +0x56 with +0x50 (`avp2m_hiverts 1`).

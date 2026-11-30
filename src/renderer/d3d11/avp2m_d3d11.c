@@ -1506,6 +1506,17 @@ static void vkeys_free(void)
     g_vkey_cap = g_vvkey_cap = g_lmi_cap = 0;
 }
 static uint32_t pow2_at_least(uint32_t n) { uint32_t c = 1024; while (c < n) c *= 2; return c; }
+static int g_poly_hiverts = 1;   /* cvar avp2m_hiverts: render vertex count (+0x56) like stock */
+/* A world polygon's vertices, as the stock renderer reads them (0x100147b0): the list at +0x50 goes with the
+   count at +0x56 (the render vertex count, which includes the vertices added to fix T-junctions). +0x54 is the
+   count of the inline list at +0x58 (the simplified polygon). Using +0x54 with the +0x50 list dropped every added
+   vertex: a_open's landing pad lost a corner of 180 of its 459 polygons (quads drawn as triangles, holes). */
+static uint32_t poly_nverts(const uint8_t *poly)
+{
+    uint32_t hi = *(const uint16_t *)(poly + 0x56), lo = *(const uint16_t *)(poly + 0x54);
+    return (g_poly_hiverts && hi >= 3 && hi <= 128 && hi >= lo) ? hi : lo;
+}
+
 static void vkeys_build(const uint8_t *list, uint32_t nbsp)
 {
     uint32_t b, pass, nmain = 0, nvis = 0, npoly = 0, first_vis = 0xFFFFFFFFu, last_main = 0;
@@ -1538,9 +1549,9 @@ static void vkeys_build(const uint8_t *list, uint32_t nbsp)
                 uint32_t nv, k;
                 if (!readable(poly, 0x58)) continue;
                 vlist = RDPTR(poly, 0x50);
-                nv = *(const uint16_t *)(poly + 0x54);
+                nv = poly_nverts(poly);
                 plane = (const float *)RDPTR(poly, 0x28);
-                if (nv < 3 || nv > 64 || !readable(vlist, nv * 0x18) || !readable(plane, 12)) continue;
+                if (nv < 3 || nv > 128 || !readable(vlist, nv * 0x18) || !readable(plane, 12)) continue;
                 if (pass == 0 && (info & 0x10)) npoly++;
                 for (k = 0; k < nv; k++) {
                     const float *pp = (const float *)RDPTR(vlist + k * 0x18, 0);
@@ -1689,10 +1700,10 @@ static int lm_vertex_colors(const uint8_t *world, const uint8_t *poly, uint32_t 
        fading lights pop on vertex-lit geometry. */
     const uint8_t *anims = RDPTR(world, 0x08), *refs = RDPTR(poly, 0x0C);
     uint32_t nanim = RD32(world, 0x0C), nref = RD32(poly, 0x10), r, k;
-    uint32_t acc[64][3];
+    uint32_t acc[128][3];
     int got = 0;
 
-    if (!nv || nv > 64 || !nref || nref > 64 || !readable(refs, nref * 4) ||
+    if (!nv || nv > 128 || !nref || nref > 64 || !readable(refs, nref * 4) ||
         !readable(anims, (UINT_PTR)nanim * 0x60)) return 0;
     memset(acc, 0, sizeof acc);
     for (r = 0; r < nref; r++) {
@@ -1921,6 +1932,7 @@ static void build_world(RenderContext *rc)
     g_twin_cull = cvar_int("avp2m_twincull", 1);
     g_mdl_cull = cvar_int("avp2m_mdlcull", 1);
     g_wm_pose = cvar_int("avp2m_wmpose", 1);
+    g_poly_hiverts = cvar_int("avp2m_hiverts", 1);
     g_atest_skipfull = cvar_int("avp2m_atestskip", 1);
     {   /* LightSaturate is the stock renderer's own console variable; same name, same default */
         const char *ls = cvar_string("LightSaturate");
@@ -2011,14 +2023,14 @@ static void build_world(RenderContext *rc)
             int lmpage = -1, lmx = 0, lmy = 0, have_vc = 0, dyn = -1;
             int covered = 0, lmw = 0, lmh = 0;
             const uint8_t *borrow = NULL;
-            uint32_t vcols[64];
+            uint32_t vcols[128];
             float P[3] = { 0, 0, 0 }, Q[3] = { 0, 0, 0 }, O[3] = { 0, 0, 0 };
             if (!readable(poly, 0x58)) { skipped++; continue; }
             vlist = RDPTR(poly, 0x50);
-            nv = *(const uint16_t *)(poly + 0x54);
+            nv = poly_nverts(poly);
             plane = (const float *)RDPTR(poly, 0x28);
             surface = RDPTR(poly, 0x2C);
-            if (nv < 3 || nv > 64 || !readable(vlist, nv * 0x18) || !readable(plane, 12) ||
+            if (nv < 3 || nv > 128 || !readable(vlist, nv * 0x18) || !readable(plane, 12) ||
                 !readable(surface, 0x34)) { skipped++; continue; }
             sflags = RD32(surface, 0x30);
             {   /* diagnostics: distinct surface flag values in this world */
