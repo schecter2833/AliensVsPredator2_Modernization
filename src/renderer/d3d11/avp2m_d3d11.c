@@ -172,6 +172,7 @@ static RTexture *g_textures;
 static int g_gen_mips = 1;   /* cvar avp2m_genmips: complete short mip chains of 32-bit textures */
 static int g_twin_cull = 1;
 static int g_atest_skipfull = 1;   /* cvar avp2m_atestskip: no model alpha test for textures it would remove entirely */
+static char g_solo[40];          /* cvar avp2m_solo: draw only world BSPs whose name starts with this (diagnostics) */
 static int g_wm_pose = 1;         /* cvar avp2m_wmpose: place moved lifts/doors from their position and rotation */
 static int g_mdl_cull = 1;    /* cvar avp2m_mdlcull: cull back faces of all model pieces like stock (0: twins only) */
 static int g_level_frame;     /* a level scene (draw mode 1) was rendered since the last present */
@@ -4129,6 +4130,11 @@ static void render_world(const uint8_t *sd)
             g_wm_vis = cvar_int("avp2m_wmvis", 1);
             g_wm_strict = cvar_int("avp2m_wmstrict", 1);
             g_light_anims = cvar_int("avp2m_lightanims", 1);
+            {
+                const char *so = cvar_string("avp2m_solo");
+                g_solo[0] = 0;
+                if (so && so[0] && strcmp(so, "0") != 0) strncpy(g_solo, so, sizeof g_solo - 1);
+            }
             if (!(g_particle_scale > 0.01f && g_particle_scale < 100.0f)) g_particle_scale = 1.0f;
             g_model_sat = (float)cvar_int("avp2m_modelsat", 200) / 100.0f;
             if (!(g_model_sat > 0.05f && g_model_sat < 8.0f)) g_model_sat = 2.0f;
@@ -4310,6 +4316,10 @@ static void render_world(const uint8_t *sd)
             if (bb >= 0 && (uint32_t)bb < rc->nbsps && !is_sky && g_wm_vis &&
                 (rc->wm[bb] == 2 || (rc->wm[bb] == 1 && !rc->wmvis[bb] && (g_wm_strict || rc->wmown[bb] || !rc->wmlit[bb])))) continue;
             if (rc->batches[bi].tool && g_wm_vis) continue;   /* tool brushes (OCCLUDER), sky included */
+            if (g_solo[0] && !is_sky && bb >= 0 && (uint32_t)bb < rc->nbsps) {   /* diagnostics: avp2m_solo <bsp name> */
+                const uint8_t *sb = rc->bsps ? rc->bsps[bb] : NULL;
+                if (!sb || !readable(sb, 0x40) || strncmp((const char *)sb + 4, g_solo, strlen(g_solo)) != 0) continue;
+            }
             if (xf != cur_xf) { set_world_rows(xf); cur_xf = xf; }
             /* The engine can release and re-create a texture during a level (BindTexture with changed,
                UnbindTexture). The batch's RTexture pointer is then stale and its memory may already hold
