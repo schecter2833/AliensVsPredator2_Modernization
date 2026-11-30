@@ -4209,6 +4209,19 @@ static void render_world(const uint8_t *sd)
            horizontal one and the viewport shape. avp2m_squarepx: 0 off, 1 menus square pixels + levels Hor+ (default),
            2 all scenes square pixels from the horizontal FOV. */
         int sq = cvar_int("avp2m_squarepx", 1);
+        if (rc) {   /* diagnostics: scene global light values (stock 0x100103c2 copies +0x38..+0x70) */
+            static float last[15]; static int nll;
+            const float *gl = (const float *)(sd + 0x38);
+            int ch = 0, q;
+            for (q = 0; q < 15; q++) if (fabsf(gl[q] - last[q]) > 0.001f) ch = 1;
+            if (ch && nll < 60 && readable(sd, 0x74)) {
+                nll++; memcpy(last, gl, sizeof last);
+                rlog("scene light: +38 %d,%d,%d +44 %d,%d,%d scale(+50) x1000 %d,%d,%d add(+5C) x1000 %d,%d,%d model add(+68) %d,%d,%d",
+                     (int)RD32(sd, 0x38), (int)RD32(sd, 0x3C), (int)RD32(sd, 0x40), (int)RD32(sd, 0x44), (int)RD32(sd, 0x48), (int)RD32(sd, 0x4C),
+                     (int)(gl[6] * 1000), (int)(gl[7] * 1000), (int)(gl[8] * 1000), (int)(gl[9] * 1000), (int)(gl[10] * 1000), (int)(gl[11] * 1000),
+                     (int)gl[12], (int)gl[13], (int)gl[14]);
+            }
+        }
         if (rc) {   /* diagnostics: level scene FOV, each time it changes */
             static float lx, ly; static int nl;
             if ((fabsf(lx - xfov) > 0.001f || fabsf(ly - yfov) > 0.001f) && nl < 40) {

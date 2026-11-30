@@ -400,3 +400,17 @@ every polygon with added (T-junction fix) vertices lost corners: 180 of the
 landing pad's 459 polygons, which left triangular holes through which the
 lift shaft's grating showed. An offline rebuild from the logged corners had
 the same holes. The renderer now uses +0x56 with +0x50 (`avp2m_hiverts 1`).
+
+## Scene global light (stock 0x100103c2) and lightmap ramp tables
+
+Stock copies SceneDesc +0x38..+0x70 each frame: three floats at +0x50
+(scaled to 0-255), three at +0x5C (to 0-255; LithTech's global light
+scale), three at +0x68 (already 0-255; model light add, used in
+0x10030370). World vertex colours go through a 256x256 multiply table
+(0x10082168, T[a][b] = a·b/255) with the +0x5C value (0x1000a8c0), and
+lightmapped polygons get it as their diffuse colour. When the values change,
+0x10017d55.. rebuilds per-channel lightmap ramps: i × scale(+0x5C), doubled
+in one mode (flag 0x100578ec). The renderer did not read any of these. The
+a_open hangar floor's lightmaps decode to near black (mean 0-7, base anim
+only), yet stock shows it evenly grey: logging the per-scene values comes
+first.
