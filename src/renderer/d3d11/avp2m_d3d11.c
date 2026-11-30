@@ -2207,6 +2207,15 @@ static void build_world(RenderContext *rc)
             /* Vertex colour stream: alpha 1 = lightmapped (colour unused); otherwise the
              * gouraud light from the light animations, or mid grey if there is none. */
             if (lmpage < 0 && (have_vc = lm_vertex_colors(world, poly, nv, vcols)) != 0) gouraud++;
+            if (probe_name[0] && strncmp((const char *)bsp + 4, probe_name, strlen(probe_name)) == 0 && nprobe < 3000) {
+                const uint8_t *refs2 = RDPTR(poly, 0x0C);
+                uint32_t nref2 = RD32(poly, 0x10);
+                nprobe++;
+                rlog("probe light: lmpage %d nref %lu anim %d vc %d cols %06lx %06lx %06lx%s", lmpage, (unsigned long)nref2,
+                     poly_has_anim(world, poly), have_vc, have_vc ? (unsigned long)(vcols[0] & 0xFFFFFF) : 0ul,
+                     have_vc && nv > 1 ? (unsigned long)(vcols[1] & 0xFFFFFF) : 0ul, have_vc && nv > 2 ? (unsigned long)(vcols[2] & 0xFFFFFF) : 0ul,
+                     readable(refs2, 4) ? "" : " (refs unreadable)");
+            }
             dyn = -1;
             if (lmpage < 0 && poly_has_anim(world, poly)) {   /* vertex-lit and animated */
                 if ((rc->ndgv & 255) == 0) rc->dgv = (struct DynGV *)realloc(rc->dgv, (rc->ndgv + 256) * sizeof *rc->dgv);
