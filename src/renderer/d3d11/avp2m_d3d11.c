@@ -1540,6 +1540,20 @@ static uint32_t poly_nverts(const uint8_t *poly)
     return (g_poly_hiverts && hi >= 3 && hi <= 128 && hi >= lo) ? hi : lo;
 }
 
+/* The BSP the engine's visibility query walks: MainWorld vtable slot 1, GetVisBSP (thiscall). Stock
+   (avp2src ph/tagnodes.cpp d3d_QueueAllObjects / d3d_TagVisibleLeaves) draws only that BSP's polygons, each
+   with its own lightmap or, without one, its own vertex colours. */
+typedef const uint8_t *(__attribute__((thiscall)) *GetVisBspFn)(const void *self);
+static const uint8_t *engine_vis_bsp(const uint8_t *world)
+{
+    const uint8_t *vt;
+    GetVisBspFn fn;
+    if (!readable(world, 4) || !readable((vt = RDPTR(world, 0)), 8)) return NULL;
+    fn = (GetVisBspFn)(uintptr_t)RD32(vt, 4);
+    if (!readable((const void *)(uintptr_t)fn, 16)) return NULL;
+    return fn(world);
+}
+
 static void vkeys_build(const uint8_t *list, uint32_t nbsp)
 {
     uint32_t b, pass, nmain = 0, nvis = 0, npoly = 0, first_vis = 0xFFFFFFFFu, last_main = 0;
@@ -1937,7 +1951,7 @@ static int poly_has_anim(const uint8_t *world, const uint8_t *poly)
 static void build_world(RenderContext *rc)
 {
     const uint8_t *world = (const uint8_t *)rc->world;
-    const uint8_t *list;
+    const uint8_t *list, *vis_bsp = NULL;
     float probe_x = (float)cvar_int("avp2m_probex", 0), probe_y = (float)cvar_int("avp2m_probey", 0),
           probe_z = (float)cvar_int("avp2m_probez", 0), probe_r = (float)cvar_int("avp2m_prober", 0);
     uint32_t nprobe = 0;
@@ -2012,8 +2026,24 @@ static void build_world(RenderContext *rc)
     rc->nbsps = (rc->bsps && rc->bsp_xf && rc->sky && rc->wm && rc->wmvis && rc->wmown && rc->wmlit) ? nbsp : 0;
     {
         int vmode = cvar_int("avp2m_visbsp", 3);   /* see g_visbsp_mode */
+        uint32_t q;
+        vis_bsp = engine_vis_bsp(world);
+        for (q = 0; q < nbsp; q++) {
+            const uint8_t *e2 = RDPTR(list, q * 4), *b2;
+            if (!readable(e2, 8) || !readable((b2 = RDPTR(e2, 4)), 0xA8)) continue;
+            if (b2 == vis_bsp) {
+                char nm[24];
+                memcpy(nm, b2 + 4, 23); nm[23] = 0;
+                { int z; for (z = 0; z < 23 && nm[z]; z++) if (nm[z] < 32 || nm[z] > 126) { nm[z] = 0; break; } }
+                rlog("world: engine vis BSP is bsp %lu '%s' info %08lx, %lu polygons", (unsigned long)q, nm,
+                     (unsigned long)RD32(b2, 0x48), (unsigned long)RD32(b2, 0xA4));
+                break;
+            }
+        }
+        if (q == nbsp) { rlog("world: engine vis BSP %p is not in the BSP list", (const void *)vis_bsp); vis_bsp = NULL; }
+        if (vmode == 4 && !vis_bsp) { rlog("world: avp2m_visbsp 4 needs the engine vis BSP; using mode 3"); vmode = 3; }
         g_visbsp_mode = vmode;
-        if (vmode >= 2) vkeys_build(list, nbsp); else vkeys_free();
+        if (vmode == 2 || vmode == 3) vkeys_build(list, nbsp); else vkeys_free();
     }
     for (b = 0; b < nbsp; b++) {
         const uint8_t *entry = RDPTR(list, b * 4), *bsp, *polies;
@@ -2154,7 +2184,11 @@ static void build_world(RenderContext *rc)
             }
             covered = 0;
             borrow = NULL;
-            if (RD32(bsp, 0x48) & 0x20) {   /* VisBSP */
+            if (g_visbsp_mode == 4) {
+                /* avp2m_visbsp 4: as stock, only the engine's vis BSP among the main world and VisBSP */
+                if ((RD32(bsp, 0x48) & 0x30) && bsp != vis_bsp) { visdup++; continue; }
+                if (RD32(bsp, 0x48) & 0x30) visdraw++;
+            } else if (RD32(bsp, 0x48) & 0x20) {   /* VisBSP */
                 const uint8_t *m = g_visbsp_mode >= 2 ? visbsp_match(vlist, nv, plane) : NULL;
                 if (g_visbsp_mode == 0 || (g_visbsp_mode == 2 && m)) { visdup++; continue; }
                 if (g_visbsp_mode == 3 && m && m != (const uint8_t *)1) {

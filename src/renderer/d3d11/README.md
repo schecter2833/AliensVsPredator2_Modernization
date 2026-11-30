@@ -66,7 +66,7 @@ Console variables:
 | `avp2m_skypass` | 1 | 0 skips the sky pass (diagnostics). Read per frame. |
 | `avp2m_wmvis` | 1 | Draws world-model BSPs (doors, volumes) only while a visible object uses them; 0 draws all of them (diagnostics). Read live. |
 | `avp2m_wmstrict` | 1 | 0 also draws lit world models the engine did not report visible, unless an invisible object owns them (diagnostics; brings back trigger brushes). Read live. |
-| `avp2m_visbsp` | 3 | Level VisBSP: 3 its polygons replace main-world polygons they repeat with the same texture and borrow their lightmaps (stock look), where the texture differs the main world draws; 2 skip VisBSP duplicates; 1 draw both; 0 never draw the VisBSP. Read at level load. |
+| `avp2m_visbsp` | 3 | Level VisBSP: 3 its polygons replace main-world polygons they repeat with the same texture and borrow their lightmaps (stock look), where the texture differs the main world draws; 2 skip VisBSP duplicates; 1 draw both; 0 never draw the VisBSP; 4 (test) as stock: draw only the BSP the engine's visibility query walks (GetVisBSP), each polygon with its own lighting. Read at level load. |
 | `avp2m_genmips` | 1 | Build missing mip levels on the CPU for 32-bit textures the engine hands over with a short chain (stops minified textures shimmering). |
 | `avp2m_envmap` | 1 | Models with FLAG_ENVIRONMENTMAP add the environment texture linked from their skin (SharedTexture +0x28) as a sphere map with ADDSIGNED, like stock. |
 | `avp2m_twincull` | 1 | Model pieces that have a twin (same vertex positions, reversed winding, own texture mapping) get back-face culling: 1 culls counter-clockwise like stock D3DCULL_CCW, 2 the other way (if the wrong side shows), 0 off. |

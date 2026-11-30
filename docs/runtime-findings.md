@@ -473,3 +473,12 @@ engine and d3d.ren from source. Two things from it the renderer was missing:
   instead. The renderer doubled only lightmaps, so vertex-lit surfaces were
   half as bright as stock. They are now doubled per vertex too
   (`avp2m_vcsat`).
+
+Which level BSP stock draws: avp2src's ph/tagnodes.cpp and its modern
+renderer (src/modern/render/mr_scene.cpp) draw only the polygons the
+engine's visibility query returns, the polygons of MainWorld's GetVisBSP
+(vtable slot 1), never a second copy. A polygon is lightmapped only if its
+surface has the lightmap flag and the polygon has its own lightmap; otherwise
+it is drawn with its own vertex colours. Nothing is lent between BSPs. The
+renderer now logs which BSP GetVisBSP returns ("engine vis BSP"), and
+`avp2m_visbsp 4` draws only that one, to compare with mode 3's pairing.
