@@ -131,6 +131,7 @@ Builds on the D3D11 renderer.
 - [ ] Model replacement loader (Phase 1b) that accepts modern formats (glTF/FBX) with higher-poly meshes and PBR materials.
 - [ ] Skeleton retargeting: map a replacement model's bones to the AVP2 skeleton so the game's own animations drive it (the AVP2 2010 characters use a different rig and animation set).
 - [ ] Per-character swap profiles (marine, alien, predator, NPCs, weapons) as mods.
+- [ ] Import straight from a player's own AVP 2010 install (Rebellion's Asura engine). Starting points: [Trololp/AVP2010ModelViewer](https://github.com/Trololp/AVP2010ModelViewer) and [Trololp/AVP2010MapViewer](https://github.com/Trololp/AVP2010MapViewer) read the game's files; community Asura extraction scripts exist (ModDB). Fan rips (e.g. The Models Resource) are fine for private prototyping but are not used or linked by the project.
 - [ ] Legal note: AVP 2010 assets belong to Rebellion/SEGA. The project ships only the loader and conversion tools; players extract assets from a copy they own.
 
 ## Non-goals (for now)
