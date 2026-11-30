@@ -543,3 +543,19 @@ world, models, translucent world surfaces and sprites (`avp2m_fog`); additive
 sprites fog towards black and multiplicative ones towards white, as stock (which
 fogs each sprite by its position). The log has a "fog:" line
 whenever the values change.
+
+## Scene light scale, light add and world colour (from avp2src)
+
+SceneDesc (avp2src ltworld.h): +0x1C model light add, +0x50 global light
+scale, +0x5C world colour (AVP2), +0x68 world-model ambient (AVP2), +0x74
+global light add. After the scene stock multiplies the screen by the light
+scale (DESTCOLOR/SRCCOLOR with scale x 127.5, skipped within 0.99..1.01) and
+adds the light add (ONE/ONE, skipped under 0.001, `LightAddPoly`). The world
+colour scales the world's lighting (lightmapped polygons' base colour, the
+vertex colour ramps) and models' ambient, sun and light colours. The game
+drives these for screen tints and flashes. The renderer read none of them;
+it now applies scale and add in each 3D draw (the same result for opaque,
+alpha-blended and additive draws; multiplicative sprites are left alone) and
+the world colour on the lighting (`avp2m_screenpass`). The log has a
+"screen:" line whenever they change. (An earlier note here called +0x5C the
+light scale and +0x68 the model add; avp2src's layout is the right one.)
