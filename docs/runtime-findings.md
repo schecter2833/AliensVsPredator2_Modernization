@@ -440,3 +440,9 @@ The floor the camera sees is VisBSP polygons with no lightmap of their own
 (nref 0) that borrow the main-world floor's, which decodes near black. The
 next test is `avp2m_visbsplm 0`: draw those copies unlit at full texture
 brightness.
+
+a_open also logs two world models the renderer leaves out, `grid01` and
+`grid02` (flags2 0x02, +0x124 0x400: attached, drawn through a parent). Stock
+`0x10039900` skips top-level objects with +0x124 & 0x400 and processes a
+parent's attachment list only after the parent itself passes the visibility
+test, which is what the renderer does too, so leaving them out matches stock.
