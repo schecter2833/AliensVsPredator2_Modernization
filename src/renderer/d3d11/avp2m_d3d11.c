@@ -2072,6 +2072,15 @@ static void build_world(RenderContext *rc)
                                  (unsigned long)ax2, (int)O2[0], (int)O2[1], (int)O2[2], (int)(umin * 10), (int)(umax * 10), (int)(vmin * 10), (int)(vmax * 10));
                         }
                     }
+                    if (probe_name[0]) {   /* every corner, for an offline rebuild */
+                        char vb[600]; int o2 = 0; uint32_t q8;
+                        for (q8 = 0; q8 < nv && q8 < 12 && o2 < 560; q8++) {
+                            const float *pq = (const float *)RDPTR(vlist, q8 * 0x18);
+                            if (!readable(pq, 12)) break;
+                            o2 += snprintf(vb + o2, sizeof vb - o2, " %.1f,%.1f,%.1f", pq[0], pq[1], pq[2]);
+                        }
+                        rlog("probe verts:%s", vb);
+                    }
                     rlog("probe: bsp %lu '%s' info %08lx poly at %d,%d,%d normal x100 %d,%d,%d nv %lu flags %08lx tex %p %lux%lu fmt %lu mean %06lx cut50 %lu%%%s",
                          (unsigned long)b, nm, (unsigned long)RD32(bsp, 0x48), (int)cx, (int)cy, (int)cz,
                          (int)(plane[0] * 100), (int)(plane[1] * 100), (int)(plane[2] * 100), (unsigned long)nv,
