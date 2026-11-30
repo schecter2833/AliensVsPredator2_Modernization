@@ -181,6 +181,8 @@ static int g_mdl_atest = 1;       /* cvar avp2m_mdlatest: alpha-test only chroma
 static int g_fullbright = 1;
 static int g_wt_obj = 1;
 static int g_dl_stock = 1;
+static int g_vc_sat = -1;         /* cvar avp2m_vcsat: -1 follows Saturate (stock's gouraud ramps double then), 0/1 force */
+static int g_parity = 1;          /* cvar avp2m_parity: 0 turns the avp2src-derived defaults off together */
 static int g_fog_on;
 static int g_screen_pass = 1;
 static int g_spr_light = 1;       /* cvar avp2m_sprlight: sprites lit by the light grid and dynamic lights (unless FLAG_NOLIGHT) */     /* cvar avp2m_screenpass: the scene's light scale / add and world colour */
@@ -195,10 +197,20 @@ static float cvar_float(const char *name, float def)
 }
 static void read_fog(void)
 {
-    g_screen_pass = cvar_int("avp2m_screenpass", 1);
-    g_spr_light = cvar_int("avp2m_sprlight", 1);
+    {   /* avp2m_parity 0 switches every avp2src-derived default off at once; each cvar still wins when set */
+        int par = cvar_int("avp2m_parity", 1) != 0;
+        g_screen_pass = cvar_int("avp2m_screenpass", par);
+        g_spr_light = cvar_int("avp2m_sprlight", par);
+        g_world_atest = cvar_int("avp2m_worldatest", par);
+        g_mdl_atest = cvar_int("avp2m_mdlatest", par);
+        g_fullbright = cvar_int("avp2m_fullbright", par);
+        g_wt_obj = cvar_int("avp2m_wtobj", par);
+        g_dl_stock = cvar_int("avp2m_dlstock", par);
+        g_vc_sat = cvar_int("avp2m_vcsat", par ? -1 : 0);
+        g_parity = par;
+    }
     g_light_add_poly = cvar_int("LightAddPoly", 1);
-    g_fog_on = cvar_int("FogEnable", 0) != 0 && cvar_int("avp2m_fog", 1) != 0;
+    g_fog_on = cvar_int("FogEnable", 0) != 0 && cvar_int("avp2m_fog", g_parity) != 0;
     if (!g_fog_on) return;
     g_fog[0] = cvar_float("FogR", 255); g_fog[1] = cvar_float("FogG", 255); g_fog[2] = cvar_float("FogB", 255);
     g_fog[3] = cvar_float("FogNearZ", 0); g_fog[4] = cvar_float("FogFarZ", 2000);
@@ -1616,7 +1628,6 @@ static int g_squarepx = 1;       /* cvar avp2m_squarepx (refreshed twice a secon
 static int g_mdl_nodepth;        /* cvar avp2m_mdlnodepth (diagnostics) */
 static int g_raw_vc = 1;          /* cvar avp2m_rawvc: polygons with no lightmap and no light animation use the
                                      engine's vertex colours (loaded from the level, vertex +0x14 B,G,R) like stock */
-static int g_vc_sat = -1;         /* cvar avp2m_vcsat: -1 follows Saturate (stock's gouraud ramps double then), 0/1 force */
 /* stock gouraud colour ramp (avp2src ph/d3d_draw.cpp BUILD_RAMP on g_GammaTable*): x2 with Saturate, clamped per vertex */
 static uint32_t gv_ramp(uint32_t c)
 {
@@ -2073,15 +2084,16 @@ static void build_world(RenderContext *rc)
     g_wm_pose = cvar_int("avp2m_wmpose", 1);
     g_poly_hiverts = cvar_int("avp2m_hiverts", 1);
     g_visbsp_lm = cvar_int("avp2m_visbsplm", 1);
-    g_raw_vc = cvar_int("avp2m_rawvc", 1);
-    g_vc_sat = cvar_int("avp2m_vcsat", -1);
+    g_parity = cvar_int("avp2m_parity", 1) != 0;
+    g_raw_vc = cvar_int("avp2m_rawvc", g_parity);
+    g_vc_sat = cvar_int("avp2m_vcsat", g_parity ? -1 : 0);
     g_atest_skipfull = cvar_int("avp2m_atestskip", 1);
-    g_world_atest = cvar_int("avp2m_worldatest", 1);
+    g_world_atest = cvar_int("avp2m_worldatest", g_parity);
     g_t32 = cvar_int("32BitTextures", 0) != 0;
-    g_mdl_atest = cvar_int("avp2m_mdlatest", 1);
-    g_fullbright = cvar_int("avp2m_fullbright", 1);
-    g_wt_obj = cvar_int("avp2m_wtobj", 1);
-    g_dl_stock = cvar_int("avp2m_dlstock", 1);
+    g_mdl_atest = cvar_int("avp2m_mdlatest", g_parity);
+    g_fullbright = cvar_int("avp2m_fullbright", g_parity);
+    g_wt_obj = cvar_int("avp2m_wtobj", g_parity);
+    g_dl_stock = cvar_int("avp2m_dlstock", g_parity);
     {   /* LightSaturate is the stock renderer's own console variable; same name, same default */
         const char *ls = cvar_string("LightSaturate");
         float v = (ls && *ls) ? (float)atof(ls) : 1.0f;
