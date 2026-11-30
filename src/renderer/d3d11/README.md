@@ -82,6 +82,7 @@ Console variables:
 | `avp2m_worldatest` | 1 | Alpha-test only world models of visible chromakey objects (FLAG2_CHROMAKEY), as stock; the level itself is solid. 0: the old rule (cut every world texel under half alpha) |
 | `avp2m_mdlatest` | 1 | Alpha-test only chromakey models, as stock. 0: every solid model piece is alpha-tested |
 | `avp2m_fullbright` | 1 | Fullbright textures (DTX flag 1): their bright texels (alpha) drawn over the lit surface, as stock's extra pass |
+| `avp2m_wtobj` | 1 | Translucent world models: tinted and faded by the object's colour and alpha, additive when their first surface has 0x80000, alpha-less textures blended by the object alpha only (stock). 0: texture alpha only |
 | `avp2m_visbsplm` | 1 | VisBSP copies borrow the main-world surface's lightmap. 0 (test): draw them unlit at full texture brightness, as stock draws a surface without lightmap data. 2 (test): use the engine's own vertex colours (vertex +0x14), as stock 0x1002329f does |
 | `avp2m_diag` | 0 | Per-frame traces: the a_open dropship and the `final_pad` lift (diagnostics) |
 | `avp2m_solo` | (empty) | Draw only world BSPs whose name starts with this (diagnostics) |

@@ -177,7 +177,8 @@ static int g_twin_cull = 1;
 static int g_atest_skipfull = 1;
 static int g_world_atest = 1;     /* cvar avp2m_worldatest: alpha-test only chromakey world models, like stock (0: old rule) */
 static int g_mdl_atest = 1;       /* cvar avp2m_mdlatest: alpha-test only chromakey models, like stock (0: every solid model) */
-static int g_fullbright = 1;      /* cvar avp2m_fullbright: fullbright textures' bright texels over the lighting */   /* cvar avp2m_atestskip: no model alpha test for textures it would remove entirely */
+static int g_fullbright = 1;
+static int g_wt_obj = 1;          /* cvar avp2m_wtobj: translucent world models use the object's colour, alpha and additive flag */      /* cvar avp2m_fullbright: fullbright textures' bright texels over the lighting */   /* cvar avp2m_atestskip: no model alpha test for textures it would remove entirely */
 static char g_solo[40];          /* cvar avp2m_solo: draw only world BSPs whose name starts with this (diagnostics) */
 static int g_wm_pose = 1;         /* cvar avp2m_wmpose: place moved lifts/doors from their position and rotation */
 static int g_mdl_cull = 1;    /* cvar avp2m_mdlcull: cull back faces of all model pieces like stock (0: twins only) */
@@ -207,6 +208,8 @@ typedef struct RenderContext {
     uint8_t *sky;                    /* per frame: 1 = BSP belongs to the sky */
     uint8_t *wm;                     /* 1 = BSP is a world model (info flag 2): drawn only while an object shows it */
     uint8_t *wmvis;                  /* per frame: 1 = a visible object (or the sky list) uses this world model */
+    uint8_t *wmadd;                  /* world model whose first surface has SURF_ADDITIVE (0x80000): drawn ONE/ONE */
+    uint32_t *wmcol;                 /* per frame: the visible object's colour and alpha (0xAARRGGBB) */
     uint8_t *wmck;                   /* per frame: 1 = drawn by a visible chromakey object (FLAG2_CHROMAKEY 0x2) */
     uint8_t *wmown;                  /* per frame: 1 = some object in the world tree (visible or not) owns this world model */
     uint8_t *wmlit;                  /* 1 = the BSP has at least one lit, drawable surface (not just tool brushes) */
@@ -282,7 +285,7 @@ static const char k_hlsl3d[] =
     "SamplerState s : register(s0); SamplerState sl : register(s1);\n"
     "struct VI { float3 p : POSITION; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; };\n"
     "struct VO { float4 p : SV_Position; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 wp : TEXCOORD2; };\n"
-    "cbuffer W : register(b1) { float4 w0, w1, w2; };\n"
+    "cbuffer W : register(b1) { float4 w0, w1, w2, wt, wf; };\n"
     "cbuffer D : register(b2) { float4 dlc; float4 dlp[16]; float4 dlcol[16]; float4 sund; float4 sunc; };\n"
     "float3 dyn(float3 wp) { float3 l = 0; int n = (int)dlc.x; if (n <= 0) return l;\n"
     "  float3 nn = normalize(cross(ddx(wp), ddy(wp)));\n"
@@ -310,11 +313,12 @@ static const char k_hlsl3d[] =
     "float4 ps_mse(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(i.c.a > 125.5 / 255.0 ? 1.0 : c.a - i.c.a * (255.0 / 125.0) - 0.002);\n"
     "  float4 o = shade(i, c); float3 e = lm.Sample(sl, i.luv).rgb;\n"
     "  return float4(lmscale.z > 0.5 ? max(o.rgb + e - 0.5, 0) : saturate(o.rgb + e - 0.5), 1); }\n"
-    "float4 ps_wt(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.004);\n"
+    "float4 ps_wt(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); if (wf.x < 0.5) c.a = 1; clip(c.a - 0.004);\n"
     "  float3 lmc = lm.Sample(sl, i.luv).rgb * lmscale.x * i.c.a;\n"
     "  float3 l = (i.c.a > 0.5 ? lmc : i.c.rgb) + dyn(i.wp);\n"
     "  if (sunc.w > 0.5 && i.c.a < 0.5) l += sunc.rgb * saturate(dot(normalize(cross(ddx(i.wp), ddy(i.wp))), sund.xyz));\n"
-    "  float3 o = c.rgb * l; return float4(lmscale.z > 0.5 ? o : saturate(o), c.a); }\n"
+    "  float3 o = c.rgb * l * wt.rgb; o = lmscale.z > 0.5 ? o : saturate(o);\n"
+    "  return wf.y > 0.5 ? float4(o * c.a * wt.a, 1) : float4(o, c.a * wt.a); }\n"
     "float4 ps_spr(VO i) : SV_Target { return t.Sample(s, i.uv) * i.c; }\n"
     "float4 ps_mdl(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); float3 o = c.rgb * i.c.rgb;\n"
     "  return float4(lmscale.z > 0.5 ? o : saturate(o), c.a * i.c.a); }\n";
@@ -497,7 +501,7 @@ static int create_objects(void)
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cb3d))) return 0;
-    bd.ByteWidth = 48;
+    bd.ByteWidth = 80;   /* 3 rows, translucent tint (object colour, alpha), flags (texture alpha, additive) */
     if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cbw))) return 0;
     bd.ByteWidth = 16 + 32 * 16 + 32;   /* dynamic lights: count/scale, 16 positions+radius, 16 colours; sun dir, colour */
     if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cbdl))) return 0;
@@ -2003,6 +2007,7 @@ static void build_world(RenderContext *rc)
     g_world_atest = cvar_int("avp2m_worldatest", 1);
     g_mdl_atest = cvar_int("avp2m_mdlatest", 1);
     g_fullbright = cvar_int("avp2m_fullbright", 1);
+    g_wt_obj = cvar_int("avp2m_wtobj", 1);
     {   /* LightSaturate is the stock renderer's own console variable; same name, same default */
         const char *ls = cvar_string("LightSaturate");
         float v = (ls && *ls) ? (float)atof(ls) : 1.0f;
@@ -2052,8 +2057,10 @@ static void build_world(RenderContext *rc)
     rc->wmvis = (uint8_t *)calloc(nbsp ? nbsp : 1, 1);
     rc->wmown = (uint8_t *)calloc(nbsp ? nbsp : 1, 1);
     rc->wmck = (uint8_t *)calloc(nbsp ? nbsp : 1, 1);
+    rc->wmadd = (uint8_t *)calloc(nbsp ? nbsp : 1, 1);
+    rc->wmcol = (uint32_t *)calloc(nbsp ? nbsp : 1, 4);
     rc->wmlit = (uint8_t *)calloc(nbsp ? nbsp : 1, 1);
-    rc->nbsps = (rc->bsps && rc->bsp_xf && rc->sky && rc->wm && rc->wmvis && rc->wmown && rc->wmck && rc->wmlit) ? nbsp : 0;
+    rc->nbsps = (rc->bsps && rc->bsp_xf && rc->sky && rc->wm && rc->wmvis && rc->wmown && rc->wmck && rc->wmadd && rc->wmcol && rc->wmlit) ? nbsp : 0;
     {
         int vmode = cvar_int("avp2m_visbsp", 3);   /* see g_visbsp_mode */
         uint32_t q;
@@ -2106,6 +2113,7 @@ static void build_world(RenderContext *rc)
                it, when its first polygon's surface has SURF_TRANSLUCENT (0x08) */
             const uint8_t *p1 = RDPTR(polies, 0), *s1 = readable(p1, 0x30) ? RDPTR(p1, 0x2C) : NULL;
             if (readable(s1, 0x34) && (RD32(s1, 0x30) & SURF_TRANSPARENT)) bsp_trans = 1;
+            if (readable(s1, 0x34) && (RD32(s1, 0x30) & 0x80000) && rc->nbsps) rc->wmadd[b] = 1;
         }
         for (pi = 0; pi < np; pi++) {
             const uint8_t *poly = RDPTR(polies, pi * 4), *vlist, *surface, *v0;
@@ -3874,16 +3882,20 @@ static void draw_sprites(const float *campos, const float *cr, const float *cu, 
 
 /* Object-to-world transform for the 3D shader: rows of the engine's 4x4
  * (row-major, translation in the last column). NULL = identity. */
-static void set_world_rows(const float *m)
+static void set_world_rows_t(const float *m, const float *tint, const float *flags)
 {
     static const float ident[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
+    static const float one[4] = { 1, 1, 1, 1 }, deff[4] = { 1, 0, 0, 0 };
     D3D11_MAPPED_SUBRESOURCE map;
     if (!g_cbw) return;
     if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_cbw, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) {
         memcpy(map.pData, m ? m : ident, 48);
+        memcpy((uint8_t *)map.pData + 48, tint ? tint : one, 16);
+        memcpy((uint8_t *)map.pData + 64, flags ? flags : deff, 16);
         ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cbw, 0);
     }
 }
+static void set_world_rows(const float *m) { set_world_rows_t(m, NULL, NULL); }
 
 /* World models (type 2): +0x1B0 is their WorldBsp; +0x1F8 their current
  * transform (identity until a door or lift moves). */
@@ -3903,6 +3915,7 @@ static void update_world_models(RenderContext *rc)
     memset(rc->wmvis, 0, rc->nbsps);
     memset(rc->wmown, 0, rc->nbsps);
     memset(rc->wmck, 0, rc->nbsps);
+    memset(rc->wmcol, 0xFF, rc->nbsps * 4);
     for (i = 0; i < g_nvis_objs; i++) {
         const uint8_t *o = g_vis_objs[i], *bsp;
         const float *m;
@@ -3913,6 +3926,7 @@ static void update_world_models(RenderContext *rc)
         matched++;
         rc->wmvis[b] = 1;
         if (RD32(o, OBJ_FLAGS2) & 0x02) rc->wmck[b] = 1;
+        rc->wmcol[b] = (uint32_t)o[0x97] << 24 | (uint32_t)o[0x94] << 16 | (uint32_t)o[0x95] << 8 | o[0x96];
         {   /* diagnostics: which BSPs have a visible world-model object, with its flags */
             static int nwl;
             static const RenderContext *wrc;
@@ -4459,7 +4473,7 @@ static void render_world(const uint8_t *sd)
     if (rc) {
         UINT bi;
         const float *cur_xf = NULL;
-        int cur_nc = 0;
+        int cur_nc = 0, cur_add = 0;
         float skypos[3], sr[3], su[3], sf[3];
         int pass, nsky = mark_sky_bsps(rc, sd, pos, skypos);
         static int sky_logged;
@@ -4507,6 +4521,7 @@ static void render_world(const uint8_t *sd)
         if (pass == 1) write_dlights(pos, 1);
        int tpass;
        for (tpass = 0; tpass < 2; tpass++) {
+        cur_add = 0;
         if (tpass == 1) {   /* translucent world surfaces: blended, depth-tested, no depth write */
             if (cur_nc) { ID3D11DeviceContext_PSSetShader(g_ctx, g_ps3d, NULL, 0); cur_nc = 0; }
             if (!g_ps_wt) break;
@@ -4533,7 +4548,29 @@ static void render_world(const uint8_t *sd)
                 const uint8_t *sb = rc->bsps ? rc->bsps[bb] : NULL;
                 if (!sb || !readable(sb, 0x40) || strncmp((const char *)sb + 4, g_solo, strlen(g_solo)) != 0) continue;
             }
-            if (xf != cur_xf) { set_world_rows(xf); cur_xf = xf; }
+            if (tpass == 1 && g_wt_obj) {
+                /* stock (avp2src mr_DrawTranslucentWorldModel): tinted and faded by the object's colour and alpha,
+                   additive when the first surface says so; a texture without an alpha channel (565 in stock) is
+                   blended by the object's alpha alone */
+                float tint[4] = { 1, 1, 1, 1 }, fl[4] = { 1, 0, 0, 0 };
+                int add = 0;
+                const RTexture *bt = rc->batches[bi].tex;
+                if (bb >= 0 && (uint32_t)bb < rc->nbsps && rc->wm[bb] == 1) {
+                    uint32_t c = rc->wmcol[bb];
+                    tint[0] = ((c >> 16) & 255) / 255.0f; tint[1] = ((c >> 8) & 255) / 255.0f;
+                    tint[2] = (c & 255) / 255.0f; tint[3] = (c >> 24) / 255.0f;
+                    add = rc->wmadd[bb];
+                }
+                /* level surfaces keep their file alpha (the base-AVP2 sweep's grime overlays need it) */
+                fl[0] = (bb >= 0 && (uint32_t)bb < rc->nbsps && rc->wm[bb] == 1 && bt && !bt->has_alpha) ? 0.0f : 1.0f;
+                fl[1] = (float)add;
+                set_world_rows_t(xf, tint, fl);
+                cur_xf = (const float *)(uintptr_t)1;   /* force a reload for the next batch */
+                if (add != cur_add) {
+                    ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[add ? OPT2D_ADD : OPT2D_ALPHA], bf, 0xFFFFFFFFu);
+                    cur_add = add;
+                }
+            } else if (xf != cur_xf) { set_world_rows(xf); cur_xf = xf; }
             /* The engine can release and re-create a texture during a level (BindTexture with changed,
                UnbindTexture). The batch's RTexture pointer is then stale and its memory may already hold
                another texture (a use-after-free waiting to happen), so check it against the
@@ -5709,6 +5746,8 @@ static void __cdecl r_delete_context(void *ctx)
     free(rc->wmvis);
     free(rc->wmown);
     free(rc->wmck);
+    free(rc->wmadd);
+    free(rc->wmcol);
     free(rc->wmlit);
     free(rc->batches);
     free(rc);

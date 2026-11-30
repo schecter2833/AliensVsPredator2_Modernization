@@ -511,3 +511,9 @@ renderer now logs which BSP GetVisBSP returns ("engine vis BSP"), and
   main-world polygons stock never draws because it draws GetVisBSP only;
   `avp2m_visbsp 4` will tell. The translucent pass does not yet use the
   object's alpha or the additive flag.
+- The translucent pass now does that for world models (`avp2m_wtobj`):
+  the object's colour tints and its alpha fades them, a first surface with
+  0x80000 makes the whole model additive (ONE/ONE), and a texture with no
+  alpha channel in stock blends by the object's alpha alone. Additive light
+  shafts drawn as ordinary alpha blends are a candidate for the yellow
+  streaks in the a_open hangar.
