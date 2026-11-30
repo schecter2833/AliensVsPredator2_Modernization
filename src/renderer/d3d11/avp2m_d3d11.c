@@ -378,7 +378,10 @@ static const char k_hlsl3d[] =
     "  if (sunc.w > 0.5 && i.c.a < 0.5) l += sunc.rgb * saturate(dot(normalize(cross(ddx(i.wp), ddy(i.wp))), sund.xyz));\n"
     "  float3 o = c.rgb * l * wt.rgb; o = lmscale.z > 0.5 ? o : saturate(o);\n"
     "  return wf.y > 0.5 ? float4(o * c.a * wt.a * fogf(i.wp), 1) : float4(fogit(o, i.wp), c.a * wt.a); }\n"
-    "float4 ps_spr(VO i) : SV_Target { return t.Sample(s, i.uv) * i.c; }\n"
+    "float4 ps_spr(VO i) : SV_Target { float4 o = t.Sample(s, i.uv) * i.c;\n"
+    "  if (wf.w > 0.5 && fogc.w > 0.5) { float3 fc = wf.z > 1.5 ? float3(1, 1, 1) : (wf.z > 0.5 ? float3(0, 0, 0) : fogc.rgb);\n"
+    "    o.rgb = lerp(fc, o.rgb, fogf(i.wp)); }\n"
+    "  return o; }\n"
     "float4 ps_mdl(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); float3 o = c.rgb * i.c.rgb;\n"
     "  return float4(fogit(lmscale.z > 0.5 ? o : saturate(o), i.wp), c.a * i.c.a); }\n";
 
@@ -3657,6 +3660,8 @@ static void *g_cv_vtbl[5] = { (void *)cv_draw, (void *)cv_setstate, (void *)cv_g
                               (void *)cv_settexture, (void *)cv_texsize };
 static CanvasIface g_cv_iface = { g_cv_vtbl };
 
+static void set_world_rows_t(const float *m, const float *tint, const float *flags);
+static void set_world_rows(const float *m);
 static void draw_sprites(const float *campos, const float *cr, const float *cu, const float *cf)
 {
     static SprDraw list[MAX_SPRITES];
@@ -3924,6 +3929,11 @@ static void draw_sprites(const float *campos, const float *cr, const float *cu, 
         for (i = 0; i < n; i++) {
             if (list[i].blend != cur) {
                 cur = list[i].blend;
+                {   /* fog like stock's sprites: additive ones towards black, multiplicative ones towards white */
+                    float fl[4] = { 1, 0, 0, 1 };
+                    fl[2] = cur == SPR_ADD ? 1.0f : cur == SPR_MUL ? 2.0f : 0.0f;
+                    set_world_rows_t(NULL, NULL, fl);
+                }
                 ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[cur == SPR_ADD ? OPT2D_ADD : cur == SPR_MUL ? OPT2D_MULTIPLY :
                                                                    cur == SPR_SOLID ? OPT2D_SOLID : OPT2D_ALPHA],
                                                     bf, 0xFFFFFFFFu);
@@ -3936,6 +3946,7 @@ static void draw_sprites(const float *campos, const float *cr, const float *cu, 
             ID3D11DeviceContext_Draw(g_ctx, list[i].count, list[i].first);
         }
         if (curnd) ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_test, 0);
+        set_world_rows(NULL);
     }
 }
 

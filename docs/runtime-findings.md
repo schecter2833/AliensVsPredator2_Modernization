@@ -539,7 +539,7 @@ fog (d3d_CalcVFog: density by height between `VFogMinY` and `VFogMaxY`, the
 eye's own band, the segment split at `VFogMaxY`, capped at `VFogMax`, with
 the retail quirks avp2src keeps). The sky is drawn without fog, additive
 surfaces fog towards black. The renderer now does the same per pixel on the
-world, models and translucent world surfaces (`avp2m_fog`). Sprites and
-particles are not fogged yet (stock fogs each by its position, additive ones
-towards black and multiplicative towards white). The log has a "fog:" line
+world, models, translucent world surfaces and sprites (`avp2m_fog`); additive
+sprites fog towards black and multiplicative ones towards white, as stock (which
+fogs each sprite by its position). The log has a "fog:" line
 whenever the values change.
