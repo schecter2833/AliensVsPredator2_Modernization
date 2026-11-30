@@ -212,6 +212,17 @@ static void read_fog(void)
     }
     g_light_add_poly = cvar_int("LightAddPoly", 1);
     g_fog_on = cvar_int("FogEnable", 0) != 0 && cvar_int("avp2m_fog", g_parity) != 0;
+    {   /* the game's fog and vision console variables, logged when they change (vision modes set them) */
+        static char last[160];
+        char cur[160];
+        const char *fr = cvar_string("FogR"), *fg = cvar_string("FogG"), *fb = cvar_string("FogB"), *fn = cvar_string("FogNearZ"),
+                   *ff = cvar_string("FogFarZ"), *ma = cvar_string("ModelAdd"), *wa = cvar_string("WMAmbient");
+        static int clog;
+        _snprintf(cur, sizeof cur - 1, "FogEnable %d VFog %d rgb %s,%s,%s z %s..%s ModelAdd %s WMAmbient %s", cvar_int("FogEnable", 0),
+                  cvar_int("VFog", 0), fr ? fr : "-", fg ? fg : "-", fb ? fb : "-", fn ? fn : "-", ff ? ff : "-", ma ? ma : "-", wa ? wa : "-");
+        cur[sizeof cur - 1] = 0;
+        if (clog < 40 && strcmp(cur, last)) { clog++; strcpy(last, cur); rlog("console: %s", cur); }
+    }
     if (!g_fog_on) return;
     g_fog[0] = cvar_float("FogR", 255); g_fog[1] = cvar_float("FogG", 255); g_fog[2] = cvar_float("FogB", 255);
     g_fog[3] = cvar_float("FogNearZ", 0); g_fog[4] = cvar_float("FogFarZ", 2000);
@@ -2173,6 +2184,26 @@ static void build_world(RenderContext *rc)
                  (unsigned long)ai, nm, (unsigned long)d[8], (unsigned long)d[9], (unsigned long)d[10],
                  (unsigned long)d[11], (unsigned long)d[12], (long)d[13], (long)d[14], (long)d[15],
                  (int)(((const float *)d)[16] * 1000));
+            if (d[8] == 0) {   /* how much light frame 0 holds: entries with lightmap data, and vertex colour sums */
+                uint32_t ne = *(const uint16_t *)((const uint8_t *)d + 0x30), e, nlm = 0, nvc = 0;
+                unsigned long vsum = 0, vcnt = 0;
+                for (e = 0; e < ne && e < 200000; e++) {
+                    const uint8_t *en = lm_entry((const uint8_t *)d, 0, e);
+                    uint32_t nv2, q;
+                    if (!en) continue;
+                    if (RD32(en, 0) && *(const uint16_t *)(en + 4)) nlm++;
+                    nv2 = en[20];
+                    if (nv2) {
+                        const uint8_t *c0 = RDPTR(en, 8), *c1 = RDPTR(en, 12), *c2 = RDPTR(en, 16);
+                        if (readable(c0, nv2) && readable(c1, nv2) && readable(c2, nv2)) {
+                            nvc++;
+                            for (q = 0; q < nv2; q++) { vsum += c0[q] + c1[q] + c2[q]; vcnt += 3; }
+                        }
+                    }
+                }
+                rlog("    frame 0: %lu entries, %lu with lightmap data, %lu with vertex colours (mean %lu)", (unsigned long)ne,
+                     (unsigned long)nlm, (unsigned long)nvc, vcnt ? vsum / vcnt : 0UL);
+            }
         }
     }
     if (nbsp > 4096 || !readable(list, nbsp * 4)) { rlog("world: bad bsp list %p n=%lu", (void *)list, (unsigned long)nbsp); return; }
@@ -4443,6 +4474,17 @@ static void update_light_anims(RenderContext *rc)
         const uint32_t *a = (const uint32_t *)(anims + ai * 0x60);
         uint32_t *st = rc->anim_state + ai * 4;
         if (st[0] != a[13] || st[1] != a[14] || st[2] != a[15] || st[3] != a[16]) {
+            static int alog;
+            /* frames, blend and intensity changes of the non-flickering kind are worth a line: a layer switched on or
+               off (StarLightView__SV layers are how vision modes relight a level) */
+            if (alog < 80 && (st[0] != a[13] || ((st[3] == 0) != (a[16] == 0)))) {
+                char nm[33];
+                memcpy(nm, a, 32); nm[32] = 0;
+                { int z; for (z = 0; z < 32 && nm[z]; z++) if (nm[z] < 32 || nm[z] > 126) { nm[z] = 0; break; } }
+                alog++;
+                rlog("light anim %lu '%s' frames %ld,%ld blend %lu intensity x1000 %d", (unsigned long)ai, nm, (long)(int32_t)a[13],
+                     (long)(int32_t)a[14], (unsigned long)(a[15] & 255), (int)(*(const float *)&a[16] * 1000.0f));
+            }
             st[0] = a[13]; st[1] = a[14]; st[2] = a[15]; st[3] = a[16];
             changed = 1;
         }
@@ -4475,7 +4517,7 @@ static void update_light_anims(RenderContext *rc)
             }
         }
     }
-    if (ulog < 3) {
+    if (ulog < 40) {
         rlog("light anims changed: relit %lu lightmaps, %lu vertex-lit polygons", (unsigned long)rc->ndlm, (unsigned long)rc->ndgv);
         ulog++;
     }
