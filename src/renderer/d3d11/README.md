@@ -71,7 +71,7 @@ Console variables:
 | `avp2m_envmap` | 1 | Models with FLAG_ENVIRONMENTMAP add the environment texture linked from their skin (SharedTexture +0x28) as a sphere map with ADDSIGNED, like stock. |
 | `avp2m_twincull` | 1 | Model pieces that have a twin (same vertex positions, reversed winding, own texture mapping) get back-face culling: 1 culls counter-clockwise like stock D3DCULL_CCW, 2 the other way (if the wrong side shows), 0 off. |
 | `avp2m_menuzoom` | 1 | At resolutions of 960x720 and up, frames without a level scene (menus, loading screens) show the game's centred 640x480 page scaled to the window height; the mouse follows. 0 shows them at their native pixel size. |
-| `avp2m_squarepx` | 1 | Square pixels: derive the vertical FOV from the horizontal one and the viewport shape. 0 off, 1 menu scenes, 2 all scenes |
+| `avp2m_squarepx` | 1 | Correct field of view for the screen shape. 1: menu scenes get square pixels from the horizontal FOV, level scenes get Hor+ (game vertical FOV kept, horizontal widened). 2: every scene from the horizontal FOV. 0: off |
 | `avp2m_mdlcull` | 1 | Cull back faces of all model pieces like stock (mirrored models cull the other side). 0: only twin pieces |
 | `avp2m_atestskip` | 1 | Skip the model alpha test for textures it would remove entirely (head skins with alpha 0 everywhere) |
 | `avp2m_wmpose` | 1 | Place moved lifts and doors from their object position and rotation (the engine leaves the +0x1F8 transform at identity) |

@@ -373,3 +373,16 @@ runtime), Visible 1, Alpha 1.0. Its WorldBsp header in the .dat gives about
 translation = Pos. So the pit walls seen in stock (up to y 12760) belong to
 `final_pad`; the renderer drew only its low rim. `avp2m_probebsp <name>` logs
 every polygon of a named BSP with its flags and texture.
+
+## Level scenes get a 4:3 FOV on a wide viewport
+
+The renderer log at 3440x1440 shows the level scene FOVs the game passes:
+a_open's intro camera 1308 x 1047 mrad (75 x 60 degrees, a 4:3 shape),
+another cutscene camera 1570 x 1308, gameplay 1658 x 1483. All are drawn into
+the full 3440x1440 viewport, so with the stock projection (cot(x/2), cot(y/2))
+every level was stretched sideways (about 1.8x for the intro camera): the
+landing pad's 520-unit-deep pit looked like a flat slab and the mountains
+looked low. The pad's geometry, textures and lightmap coordinates were all
+correct (probe: 459 polygons, seven textures matching the .dat, every
+lightmap coordinate inside its rectangle). Level scenes now use Hor+: keep
+the game's vertical FOV and set xfov = 2·atan(tan(yfov/2)·W/H).

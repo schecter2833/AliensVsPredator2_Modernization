@@ -4140,7 +4140,8 @@ static void render_world(const uint8_t *sd)
     {   /* Square pixels. At wide resolutions the game (with the master server patch) hands menu scenes a
            vertical FOV that does not match the screen shape (3440x1440: 90 x 41.8 degrees, about 9% too
            tall), which stretched the menu characters vertically. Derive the vertical scale from the
-           horizontal one and the viewport shape. avp2m_squarepx: 0 off, 1 menu scenes (default), 2 all. */
+           horizontal one and the viewport shape. avp2m_squarepx: 0 off, 1 menus square pixels + levels Hor+ (default),
+           2 all scenes square pixels from the horizontal FOV. */
         int sq = cvar_int("avp2m_squarepx", 1);
         if (rc) {   /* diagnostics: level scene FOV, each time it changes */
             static float lx, ly; static int nl;
@@ -4153,7 +4154,19 @@ static void render_world(const uint8_t *sd)
         }
         float want = (float)atan(tan(xfov * 0.5) * (double)vp.Height / (double)vp.Width) * 2.0f;
         static int sqlog;
-        if (sq >= 2 || (sq == 1 && !rc)) {
+        if (sq == 1 && rc) {
+            /* Level scenes: the game passes a 4:3-shaped FOV (a_open's intro camera: 75 x 60 degrees) for the
+               whole 3440x1440 viewport, which stretched every level about 1.8x sideways (the flat landing pad,
+               low mountains). Hor+: keep the game's vertical FOV and widen the horizontal one to the screen. */
+            float wantx = (float)atan(tan(yfov * 0.5) * (double)vp.Width / (double)vp.Height) * 2.0f;
+            static int hlog;
+            if (fabsf(wantx - xfov) > 0.002f && wantx > 0.01f && wantx < 3.1f) {
+                if (hlog++ < 8) rlog("scene level: xfov %d mrad -> %d mrad for a %dx%d viewport (Hor+, yfov %d kept)",
+                                     (int)(xfov * 1000), (int)(wantx * 1000), (int)vp.Width, (int)vp.Height, (int)(yfov * 1000));
+                xfov = wantx;
+                write_camera(pos, rot, xfov, yfov, nearz, farz, hdr_on, r, u, f);
+            }
+        } else if (sq >= 2 || (sq == 1 && !rc)) {
             if (fabsf(want - yfov) > 0.002f) {
                 if (sqlog++ < 6) rlog("scene %s: yfov %d mrad -> %d mrad for a %dx%d viewport (square pixels)",
                                       rc ? "level" : "menu", (int)(yfov * 1000), (int)(want * 1000), (int)vp.Width, (int)vp.Height);
