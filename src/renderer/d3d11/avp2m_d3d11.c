@@ -178,7 +178,8 @@ static int g_atest_skipfull = 1;
 static int g_world_atest = 1;     /* cvar avp2m_worldatest: alpha-test only chromakey world models, like stock (0: old rule) */
 static int g_mdl_atest = 1;       /* cvar avp2m_mdlatest: alpha-test only chromakey models, like stock (0: every solid model) */
 static int g_fullbright = 1;
-static int g_wt_obj = 1;          /* cvar avp2m_wtobj: translucent world models use the object's colour, alpha and additive flag */      /* cvar avp2m_fullbright: fullbright textures' bright texels over the lighting */   /* cvar avp2m_atestskip: no model alpha test for textures it would remove entirely */
+static int g_wt_obj = 1;
+static int g_dl_stock = 1;        /* cvar avp2m_dlstock: dynamic lights on the world with stock's formula */          /* cvar avp2m_wtobj: translucent world models use the object's colour, alpha and additive flag */      /* cvar avp2m_fullbright: fullbright textures' bright texels over the lighting */   /* cvar avp2m_atestskip: no model alpha test for textures it would remove entirely */
 static char g_solo[40];          /* cvar avp2m_solo: draw only world BSPs whose name starts with this (diagnostics) */
 static int g_wm_pose = 1;         /* cvar avp2m_wmpose: place moved lifts/doors from their position and rotation */
 static int g_mdl_cull = 1;    /* cvar avp2m_mdlcull: cull back faces of all model pieces like stock (0: twins only) */
@@ -293,12 +294,20 @@ static const char k_hlsl3d[] =
     "    float att = saturate(1 - dist / dlp[k].w); float ndl = saturate(dot(nn, d / dist));\n"
     "    l += dlcol[k].rgb * att * ndl; }\n"
     "  return l * dlc.y; }\n"
+    "float3 dyns(float3 wp) { float3 l = 0; int n = (int)dlc.x; if (n <= 0) return l;\n"
+    "  for (int k = 0; k < n; k++) { float3 d = dlp[k].xyz - wp;\n"
+    "    float att = saturate((1 - dot(d, d) / (dlp[k].w * dlp[k].w)) * dlc.w);\n"
+    "    l += (2 * dlcol[k].rgb - 1) * att; }\n"
+    "  return l * dlc.y; }\n"
+    "float3 wlight(VO i) { if (dlc.z > 0) { float3 D = dyns(i.wp);\n"
+    "    return i.c.a > 0.5 ? saturate(lm.Sample(sl, i.luv).rgb * i.c.a + D) * lmscale.x : saturate(i.c.rgb + D * dlc.z); }\n"
+    "  return (i.c.a > 0.5 ? lm.Sample(sl, i.luv).rgb * lmscale.x * i.c.a : i.c.rgb) + dyn(i.wp); }\n"
     "VO vs(VI i) { VO o; float4 p = float4(i.p, 1);\n"
     "  float3 wp = float3(dot(w0, p), dot(w1, p), dot(w2, p));\n"
     "  o.p = mul(float4(wp, 1), vp); o.uv = i.uv; o.luv = i.luv; o.c = i.c; o.wp = wp; return o; }\n"
     "float4 shade(VO i, float4 c) {\n"
     "  float3 lmc = lm.Sample(sl, i.luv).rgb * lmscale.x * i.c.a;\n"
-    "  float3 l = (i.c.a > 0.5 ? lmc : i.c.rgb) + dyn(i.wp);\n"
+    "  float3 l = wlight(i);\n"
     "  if (sunc.w > 0.5 && i.c.a < 0.5) l += sunc.rgb * saturate(dot(normalize(cross(ddx(i.wp), ddy(i.wp))), sund.xyz));\n"
     "  if (lmscale.y > 3.5) return float4(lerp(dot(c.rgb, 0.33).xxx, i.c.a > 0.5 ? float3(1,0.2,0.2) : float3(0.2,1,0.2), 0.5), 1);\n"
     "  if (lmscale.y > 2.5) return float4(lmc, 1);\n"
@@ -315,7 +324,7 @@ static const char k_hlsl3d[] =
     "  return float4(lmscale.z > 0.5 ? max(o.rgb + e - 0.5, 0) : saturate(o.rgb + e - 0.5), 1); }\n"
     "float4 ps_wt(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); if (wf.x < 0.5) c.a = 1; clip(c.a - 0.004);\n"
     "  float3 lmc = lm.Sample(sl, i.luv).rgb * lmscale.x * i.c.a;\n"
-    "  float3 l = (i.c.a > 0.5 ? lmc : i.c.rgb) + dyn(i.wp);\n"
+    "  float3 l = wlight(i);\n"
     "  if (sunc.w > 0.5 && i.c.a < 0.5) l += sunc.rgb * saturate(dot(normalize(cross(ddx(i.wp), ddy(i.wp))), sund.xyz));\n"
     "  float3 o = c.rgb * l * wt.rgb; o = lmscale.z > 0.5 ? o : saturate(o);\n"
     "  return wf.y > 0.5 ? float4(o * c.a * wt.a, 1) : float4(o, c.a * wt.a); }\n"
@@ -2008,6 +2017,7 @@ static void build_world(RenderContext *rc)
     g_mdl_atest = cvar_int("avp2m_mdlatest", 1);
     g_fullbright = cvar_int("avp2m_fullbright", 1);
     g_wt_obj = cvar_int("avp2m_wtobj", 1);
+    g_dl_stock = cvar_int("avp2m_dlstock", 1);
     {   /* LightSaturate is the stock renderer's own console variable; same name, same default */
         const char *ls = cvar_string("LightSaturate");
         float v = (ls && *ls) ? (float)atof(ls) : 1.0f;
@@ -4177,6 +4187,11 @@ logged_dl:;
     }
     buf[0] = (float)n;
     buf[1] = g_dl_scale;
+    /* avp2m_dlstock 1 (stock, avp2src mr_LightPolyLM / mr_DrawPolyDynLights): a light adds (2C - 1) x
+       min(1, (1 - d^2/r^2) x LightSaturate), no N.L, into the lightmap before it is doubled; a vertex-lit
+       surface gets half that per Saturate step. z: the vertex-lit factor (0 = the old formula), w: LightSaturate */
+    buf[2] = g_dl_stock ? g_lm_sat * 0.5f : 0.0f;
+    buf[3] = g_light_saturate;
     /* global (sky) light on vertex-lit level surfaces: RenderStruct +0x138 is
        the direction the light travels, +0x144 its colour (0-255). The stock
        renderer lights upward-facing vertex-lit ground with it (moonlight in

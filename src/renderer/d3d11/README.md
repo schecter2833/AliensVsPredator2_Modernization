@@ -83,6 +83,7 @@ Console variables:
 | `avp2m_mdlatest` | 1 | Alpha-test only chromakey models, as stock. 0: every solid model piece is alpha-tested |
 | `avp2m_fullbright` | 1 | Fullbright textures (DTX flag 1): their bright texels (alpha) drawn over the lit surface, as stock's extra pass |
 | `avp2m_wtobj` | 1 | Translucent world models: tinted and faded by the object's colour and alpha, additive when their first surface has 0x80000, alpha-less textures blended by the object alpha only (stock). 0: texture alpha only |
+| `avp2m_dlstock` | 1 | Dynamic lights on the world with stock's formula: (2 x colour - 1) x min(1, (1 - d²/r²) x LightSaturate), no N.L, added to the lightmap before Saturate doubles it (half that on vertex-lit surfaces). 0: the old linear N.L light added after |
 | `avp2m_visbsplm` | 1 | VisBSP copies borrow the main-world surface's lightmap. 0 (test): draw them unlit at full texture brightness, as stock draws a surface without lightmap data. 2 (test): use the engine's own vertex colours (vertex +0x14), as stock 0x1002329f does |
 | `avp2m_diag` | 0 | Per-frame traces: the a_open dropship and the `final_pad` lift (diagnostics) |
 | `avp2m_solo` | (empty) | Draw only world BSPs whose name starts with this (diagnostics) |
@@ -109,3 +110,5 @@ It writes `avp2m_d3d11.log` next to the DLL.
 - Surfaces are CPU buffers in X8R8G8B8 (the engine writes pixels after `LockSurface`, using the pitch from `GetSurfaceInfo`). They're uploaded to B8G8R8A8 textures on first use after a change, with the color key turned into alpha. A key of `0xFFFFFFFF` means opaque.
 - The engine draws text one glyph at a time from wide font strips, so 2D quads are batched by texture and blend state.
 - Everything is drawn into a game-resolution render target, then scaled to the window at Present. That's where future upscaling and filters can go.
+
+Shaders are compiled at run time; `tools/check_hlsl.py` compile-checks them offline with glslang's HLSL front end (`apt install glslang-tools`).

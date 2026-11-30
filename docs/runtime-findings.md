@@ -517,3 +517,15 @@ renderer now logs which BSP GetVisBSP returns ("engine vis BSP"), and
   alpha channel in stock blends by the object's alpha alone. Additive light
   shafts drawn as ordinary alpha blends are a candidate for the yellow
   streaks in the a_open hangar.
+
+## Dynamic lights on the world (from avp2src)
+
+Stock adds a dynamic light into a lightmapped polygon's lightmap texels as
+(2C - 255) x ramp(1 - d²/r²), the ramp being min(1, x x LightSaturate), with
+no N.L, clamped, then the lightmap is doubled with the rest under Saturate
+(modern mr_LightPolyLM). A vertex-lit polygon gets a small radial lightmap of
+(C - 127) added once per Saturate step over its vertex colours before the
+texture multiplies (mr_DrawPolyDynLights with MultipassGouraud 1). A light
+colour under half therefore darkens. The renderer added colour x linear
+falloff x N.L after the lightmap's doubling; `avp2m_dlstock 1` now uses the
+stock formula.
