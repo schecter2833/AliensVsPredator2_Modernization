@@ -446,3 +446,12 @@ a_open also logs two world models the renderer leaves out, `grid01` and
 `0x10039900` skips top-level objects with +0x124 & 0x400 and processes a
 parent's attachment list only after the parent itself passes the visibility
 test, which is what the renderer does too, so leaving them out matches stock.
+
+Stock routes every world polygon through 0x1002329f / 0x1002331b, which take
+the vertex colour from the engine's vertex record (+0x14..+0x16, B,G,R)
+through the per-channel light ramps (0x10059d04/e04/f04). 0x1002f780 only
+rewrites those bytes for polygons marked dirty (+0x15 & 0x40) from their light
+animations. The renderer never reads the engine's bytes directly, so a VisBSP
+copy with no lightmap and no light references gets a borrowed lightmap or
+fixed grey. The probe now logs the raw bytes ("probe raw"), and
+`avp2m_visbsplm 2` draws VisBSP copies with them.

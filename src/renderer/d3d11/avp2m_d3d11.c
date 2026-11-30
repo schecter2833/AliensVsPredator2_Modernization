@@ -2219,7 +2219,18 @@ static void build_world(RenderContext *rc)
             }
             if (covered && lmpage < 0) covered = 0;   /* nothing to lend: keep the main-world polygon */
             if (covered) { viscov++; continue; }
-            if (borrow && lmpage < 0 && !g_visbsp_lm) {
+            if (borrow && lmpage < 0 && g_visbsp_lm == 2) {
+                /* avp2m_visbsplm 2 (test): the VisBSP copy keeps the engine's own vertex colours (vertex
+                   +0x14..+0x16, B,G,R), which stock 0x1002329f feeds through its light ramps for every
+                   world polygon it draws */
+                uint32_t q;
+                visborrow++;
+                for (q = 0; q < nv && q < 128; q++) {
+                    const uint8_t *vr = vlist + q * 0x18;
+                    vcols[q] = ((uint32_t)vr[0x16] << 16) | ((uint32_t)vr[0x15] << 8) | vr[0x14];
+                }
+                have_vc = 1;
+            } else if (borrow && lmpage < 0 && !g_visbsp_lm) {
                 /* avp2m_visbsplm 0 (test): the VisBSP copy has no lightmap of its own; draw it unlit at texture
                    brightness, the way stock draws a surface without lightmap data, instead of lending it the
                    main-world surface's lightmap (the a_open hangar floor's is near black, stock shows it grey) */
@@ -2254,7 +2265,7 @@ static void build_world(RenderContext *rc)
             }
             /* Vertex colour stream: alpha 1 = lightmapped (colour unused); otherwise the
              * gouraud light from the light animations, or mid grey if there is none. */
-            if (lmpage < 0 && (have_vc = lm_vertex_colors(world, poly, nv, vcols)) != 0) gouraud++;
+            if (lmpage < 0 && !have_vc && (have_vc = lm_vertex_colors(world, poly, nv, vcols)) != 0) gouraud++;
             if (probe_this && nprobe < 3000) {
                 const uint8_t *refs2 = RDPTR(poly, 0x0C);
                 uint32_t nref2 = RD32(poly, 0x10);
@@ -2277,6 +2288,11 @@ static void build_world(RenderContext *rc)
                              (int)((const float *)(an + 0x50))[0], (int)((const float *)(an + 0x50))[1], (int)((const float *)(an + 0x50))[2],
                              (int)*(const float *)(an + 0x5C));
                     }
+                }
+                {   /* raw engine vertex colours (vertex +0x14..+0x16 B,G,R) and poly flags word +0x14 */
+                    const uint8_t *va = vlist, *vb = vlist + 0x18 * (nv > 1), *vc2 = vlist + 0x18 * (nv > 2 ? 2 : 0);
+                    rlog("probe raw: polyflags %04x vcol %02x%02x%02x %02x%02x%02x %02x%02x%02x borrow %d", (unsigned)*(const uint16_t *)(poly + 0x14),
+                         va[0x16], va[0x15], va[0x14], vb[0x16], vb[0x15], vb[0x14], vc2[0x16], vc2[0x15], vc2[0x14], borrow ? 1 : 0);
                 }
                 rlog("probe light: lmpage %d nref %lu anim %d vc %d cols %06lx %06lx %06lx%s", lmpage, (unsigned long)nref2,
                      poly_has_anim(world, poly), have_vc, have_vc ? (unsigned long)(vcols[0] & 0xFFFFFF) : 0ul,
