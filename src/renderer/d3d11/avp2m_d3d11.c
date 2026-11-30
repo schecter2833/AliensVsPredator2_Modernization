@@ -2168,6 +2168,16 @@ static void build_world(RenderContext *rc)
                 if (lw && lh && lw * lh <= LM_MAX_TEXELS && axis < 6) {
                     int anim = poly_has_anim(world, poly), got = lm_gather(world, poly, lw, lh, lmpix);
                     if (!got && anim) { memset(lmpix, 0, lw * lh * 4); got = 1; }   /* dark now, may light up */
+                    if (probe_this && got) {
+                        uint32_t q9, sr = 0, sg = 0, sb2 = 0, mx = 0, nn = lw * lh;
+                        for (q9 = 0; q9 < nn; q9++) {
+                            uint32_t r9 = (lmpix[q9] >> 16) & 255, g9 = (lmpix[q9] >> 8) & 255, b9 = lmpix[q9] & 255;
+                            sr += r9; sg += g9; sb2 += b9;
+                            if (r9 + g9 + b9 > mx) mx = r9 + g9 + b9;
+                        }
+                        rlog("probe lmmean: %lu,%lu,%lu over %lu texels, brightest sum %lu", (unsigned long)(sr / nn), (unsigned long)(sg / nn),
+                             (unsigned long)(sb2 / nn), (unsigned long)nn, (unsigned long)mx);
+                    }
                     if (got && lm_place(&lb, lmpix, (int)lw, (int)lh, &lmpage, &lmx, &lmy)) {
                         if (anim) {
                             if ((rc->ndlm & 255) == 0) rc->dlm = (struct DynLM *)realloc(rc->dlm, (rc->ndlm + 256) * sizeof *rc->dlm);
@@ -2251,11 +2261,6 @@ static void build_world(RenderContext *rc)
                              (int)((const float *)(an + 0x44))[0], (int)((const float *)(an + 0x44))[1], (int)((const float *)(an + 0x44))[2],
                              (int)((const float *)(an + 0x50))[0], (int)((const float *)(an + 0x50))[1], (int)((const float *)(an + 0x50))[2],
                              (int)*(const float *)(an + 0x5C));
-                    }
-                    if (lmpage >= 0 && lmw > 0 && lmh > 0) {
-                        uint32_t q9, sr = 0, sg = 0, sb2 = 0, nn = (uint32_t)(lmw * lmh);
-                        for (q9 = 0; q9 < nn && q9 < LM_MAX_TEXELS; q9++) { sr += (lmpix[q9] >> 16) & 255; sg += (lmpix[q9] >> 8) & 255; sb2 += lmpix[q9] & 255; }
-                        rlog("probe lmmean: %lu,%lu,%lu over %lu texels", (unsigned long)(sr / nn), (unsigned long)(sg / nn), (unsigned long)(sb2 / nn), (unsigned long)nn);
                     }
                 }
                 rlog("probe light: lmpage %d nref %lu anim %d vc %d cols %06lx %06lx %06lx%s", lmpage, (unsigned long)nref2,
