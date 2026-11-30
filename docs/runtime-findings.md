@@ -559,3 +559,9 @@ alpha-blended and additive draws; multiplicative sprites are left alone) and
 the world colour on the lighting (`avp2m_screenpass`). The log has a
 "screen:" line whenever they change. (An earlier note here called +0x5C the
 light scale and +0x68 the model add; avp2src's layout is the right one.)
+
+Sprites (avp2src mr_SpriteColor): unless FLAG_NOLIGHT (0x200), stock lights a
+sprite with the light grid at its position: (object colour x world colour +
+the dynamic lights' (2c - 255) x (1 - d/r) x 0.7) x grid / 255. Particle
+systems are not lit. The renderer drew sprites at their object colour; it
+now lights them (`avp2m_sprlight`).

@@ -182,7 +182,8 @@ static int g_fullbright = 1;
 static int g_wt_obj = 1;
 static int g_dl_stock = 1;
 static int g_fog_on;
-static int g_screen_pass = 1;     /* cvar avp2m_screenpass: the scene's light scale / add and world colour */
+static int g_screen_pass = 1;
+static int g_spr_light = 1;       /* cvar avp2m_sprlight: sprites lit by the light grid and dynamic lights (unless FLAG_NOLIGHT) */     /* cvar avp2m_screenpass: the scene's light scale / add and world colour */
 static int g_light_add_poly = 1;  /* engine console variable LightAddPoly (stock default 1) */              /* FogEnable (and avp2m_fog), read each level frame */
 static float g_fog[12];           /* FogR, G, B, NearZ, FarZ, VFog, VFogMax, VFogMinY, MaxY, MinYVal, MaxYVal, Density */
 static const char *cvar_string(const char *name);
@@ -195,6 +196,7 @@ static float cvar_float(const char *name, float def)
 static void read_fog(void)
 {
     g_screen_pass = cvar_int("avp2m_screenpass", 1);
+    g_spr_light = cvar_int("avp2m_sprlight", 1);
     g_light_add_poly = cvar_int("LightAddPoly", 1);
     g_fog_on = cvar_int("FogEnable", 0) != 0 && cvar_int("avp2m_fog", 1) != 0;
     if (!g_fog_on) return;
@@ -3743,6 +3745,33 @@ static void draw_sprites(const float *campos, const float *cr, const float *cu, 
         }
         if (d < 1.0f && !(fl & 0x08)) continue;
         col = (uint32_t)o[0x94] | ((uint32_t)o[0x95] << 8) | ((uint32_t)o[0x96] << 16) | ((uint32_t)o[0x97] << 24);
+        if (g_spr_light && !(fl & 0x200) && g_cur_ctx && g_cur_sd && RD32(g_cur_sd, 0) == 1) {
+            /* stock (avp2src mr_SpriteColor): unless FLAG_NOLIGHT, (colour x world colour + dynamic lights) x light grid,
+               each light adding (2c - 255) x (1 - d/r) x 0.7 */
+            float grid[3], c[3], add[3] = { 0, 0, 0 };
+            const float *wcl = readable(g_cur_sd, 0x68) ? (const float *)(g_cur_sd + 0x5C) : NULL;
+            if (lightgrid_sample((const uint8_t *)g_cur_ctx->world, p, grid)) {
+                uint32_t li;
+                for (li = 0; li < g_nvis_objs; li++) {
+                    const uint8_t *L = g_vis_objs[li];
+                    float rr, dx, dy, dz, d2, f;
+                    if (L[OBJ_TYPE] != 4 || !readable(L, 0x1B4) || (RD32(L, OBJ_FLAGS) & 0x20)) continue;
+                    rr = *(const float *)(L + 0x1B0);
+                    dx = ((const float *)(L + OBJ_POS))[0] - p[0]; dy = ((const float *)(L + OBJ_POS))[1] - p[1];
+                    dz = ((const float *)(L + OBJ_POS))[2] - p[2];
+                    d2 = dx * dx + dy * dy + dz * dz;
+                    if (!(rr > 0) || d2 >= rr * rr) continue;
+                    f = (1.0f - sqrtf(d2) / rr) * 0.7f;
+                    for (k = 0; k < 3; k++) add[k] += (2.0f * L[0x94 + k] - 255.0f) * f;
+                }
+                for (k = 0; k < 3; k++) {
+                    float w = (wcl && wcl[k] >= 0 && wcl[k] < 4 && (wcl[0] != 0 || wcl[1] != 0 || wcl[2] != 0)) ? wcl[k] : 1.0f;
+                    c[k] = (o[0x94 + k] * w + add[k]) * grid[k] / 255.0f;
+                    c[k] = c[k] < 0 ? 0 : c[k] > 255 ? 255 : c[k];
+                }
+                col = (uint32_t)(c[0] + 0.5f) | ((uint32_t)(c[1] + 0.5f) << 8) | ((uint32_t)(c[2] + 0.5f) << 16) | ((uint32_t)o[0x97] << 24);
+            }
+        }
         {
             static const float cx[6] = { -1, 1, 1, -1, 1, -1 }, cy[6] = { 1, 1, -1, 1, -1, -1 };
             WVertex *w = vv + nv;
