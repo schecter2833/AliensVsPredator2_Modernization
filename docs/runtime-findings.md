@@ -423,3 +423,20 @@ DESTCOLOR (0x1000a8c0, 0x1000a70d, 0x1000a2a7: 9 instead of 1), so a
 lightmapped surface is 2 x lightmap x texture. The renderer drew 1 x, half
 as bright as stock everywhere (the darker a_open outdoors and hangar). It
 now follows `Saturate` (`avp2m_saturate` -1, or 0/1 to force).
+
+## a_open hangar brightness: what is ruled out
+
+With `Saturate` doubling the lightmaps, the a_open hangar is still darker than
+stock. Checked offline against stock d3d.ren:
+- Dynamic lights on world surfaces (0x10032c40, adding into lightmap texels)
+  only reach texels inside the light's radius, like the renderer's. The two
+  work lights (radius 300) do not reach the floor the camera sees.
+- `Gamma` is registered (0x100119ba) but never read by the renderer.
+- `LMFullBright` (0x10051488) skips the lightmap pass, but the game only
+  sends it from its zoom code (cshell 0x100645d8, next to `ModelZoomScale`).
+- 0x100528d8, the other flag that skips the lightmap pass, is set by stock's
+  own alpha-test helpers (0x10013e29..), not by the engine.
+The floor the camera sees is VisBSP polygons with no lightmap of their own
+(nref 0) that borrow the main-world floor's, which decodes near black. The
+next test is `avp2m_visbsplm 0`: draw those copies unlit at full texture
+brightness.

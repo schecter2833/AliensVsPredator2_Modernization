@@ -1510,6 +1510,10 @@ static void vkeys_free(void)
     g_vkey_cap = g_vvkey_cap = g_lmi_cap = 0;
 }
 static uint32_t pow2_at_least(uint32_t n) { uint32_t c = 1024; while (c < n) c *= 2; return c; }
+static int g_diag;               /* cvar avp2m_diag: per-frame traces (a_open dropship and lift) */
+static int g_squarepx = 1;       /* cvar avp2m_squarepx (refreshed twice a second) */
+static int g_mdl_nodepth;        /* cvar avp2m_mdlnodepth (diagnostics) */
+static int g_visbsp_lm = 1;      /* cvar avp2m_visbsplm: VisBSP copies borrow the main-world lightmap (0: drawn unlit) */
 static int g_poly_hiverts = 1;   /* cvar avp2m_hiverts: render vertex count (+0x56) like stock */
 /* A world polygon's vertices, as the stock renderer reads them (0x100147b0): the list at +0x50 goes with the
    count at +0x56 (the render vertex count, which includes the vertices added to fix T-junctions). +0x54 is the
@@ -1937,6 +1941,7 @@ static void build_world(RenderContext *rc)
     g_mdl_cull = cvar_int("avp2m_mdlcull", 1);
     g_wm_pose = cvar_int("avp2m_wmpose", 1);
     g_poly_hiverts = cvar_int("avp2m_hiverts", 1);
+    g_visbsp_lm = cvar_int("avp2m_visbsplm", 1);
     g_atest_skipfull = cvar_int("avp2m_atestskip", 1);
     {   /* LightSaturate is the stock renderer's own console variable; same name, same default */
         const char *ls = cvar_string("LightSaturate");
@@ -2025,7 +2030,7 @@ static void build_world(RenderContext *rc)
             RTexture *tex = NULL;
             float iw = 1.0f / 64, ih = 1.0f / 64;
             int lmpage = -1, lmx = 0, lmy = 0, have_vc = 0, dyn = -1;
-            int covered = 0, lmw = 0, lmh = 0, probe_this = 0;
+            int covered = 0, lmw = 0, lmh = 0, probe_this = 0, unlit_full = 0;
             const uint8_t *borrow = NULL;
             uint32_t vcols[128];
             float P[3] = { 0, 0, 0 }, Q[3] = { 0, 0, 0 }, O[3] = { 0, 0, 0 };
@@ -2214,7 +2219,13 @@ static void build_world(RenderContext *rc)
             }
             if (covered && lmpage < 0) covered = 0;   /* nothing to lend: keep the main-world polygon */
             if (covered) { viscov++; continue; }
-            if (borrow && lmpage < 0) {
+            if (borrow && lmpage < 0 && !g_visbsp_lm) {
+                /* avp2m_visbsplm 0 (test): the VisBSP copy has no lightmap of its own; draw it unlit at texture
+                   brightness, the way stock draws a surface without lightmap data, instead of lending it the
+                   main-world surface's lightmap (the a_open hangar floor's is near black, stock shows it grey) */
+                visborrow++;
+                unlit_full = 1;
+            } else if (borrow && lmpage < 0) {
                 const LMInfo *li = lmi_get(borrow);
                 if (li) {
                     lmpage = li->page; lmx = li->x; lmy = li->y; lmw = li->w; lmh = li->h;
@@ -2306,9 +2317,9 @@ static void build_world(RenderContext *rc)
                    brushes such as the OCCLUDER walls in PH exh3s2; hidden outside the sky */
                 tris[n].tool = (sflags & (0x20 | 0x40 | SURF_LIGHTMAP | 0x800 | 0x1000)) ? 0 : 1;
                 tris[n].corner[0] = 0; tris[n].corner[1] = (uint8_t)k; tris[n].corner[2] = (uint8_t)(k + 1);
-                tris[n].col[0] = lmpage >= 0 ? 0xFF000000u : have_vc ? vcols[0] : 0x00808080u;
-                tris[n].col[1] = lmpage >= 0 ? 0xFF000000u : have_vc ? vcols[k] : 0x00808080u;
-                tris[n].col[2] = lmpage >= 0 ? 0xFF000000u : have_vc ? vcols[k + 1] : 0x00808080u;
+                tris[n].col[0] = lmpage >= 0 ? 0xFF000000u : have_vc ? vcols[0] : unlit_full ? 0x00FFFFFFu : 0x00808080u;
+                tris[n].col[1] = lmpage >= 0 ? 0xFF000000u : have_vc ? vcols[k] : unlit_full ? 0x00FFFFFFu : 0x00808080u;
+                tris[n].col[2] = lmpage >= 0 ? 0xFF000000u : have_vc ? vcols[k + 1] : unlit_full ? 0x00FFFFFFu : 0x00808080u;
                 for (c = 0; c < 3; c++) {
                     const float *p = (const float *)RDPTR(vv[c], 0);
                     const float *uv = (const float *)(vv[c] + 4);
@@ -2796,7 +2807,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             static DWORD last_ds;
             DWORD now = GetTickCount();
             if (!readable(fn, 8) || fn[0] < 0x20 || fn[0] > 0x7E) fn = (const char *)(m + 0x04);
-            if ((strstr(fn, "ropship") || strstr(fn, "ROPSHIP")) && now - last_ds > 1000 && !strstr(fn, "MENU")) {
+            if (g_diag && (strstr(fn, "ropship") || strstr(fn, "ROPSHIP")) && now - last_ds > 1000 && !strstr(fn, "MENU")) {
                 const float *op = (const float *)(o + OBJ_POS);
                 float wp0[3], wp1[3], n1[3];
                 const float *nn = nodes + (nnodes > 1 ? 16 : 0);
@@ -3233,7 +3244,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_ms ? g_ps_ms : g_ps3d, NULL, 0);
         ID3D11DeviceContext_PSSetSamplers(g_ctx, 0, 2, ss);
         /* avp2m_mdlnodepth 1 (diagnostics): models ignore the depth buffer, to tell hidden from not drawn */
-        ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, cvar_int("avp2m_mdlnodepth", 0) ? g_ds_off : g_ds_on, 0);
+        ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_mdl_nodepth ? g_ds_off : g_ds_on, 0);
         ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
         ID3D11DeviceContext_RSSetState(g_ctx, g_rast);
     }
@@ -3798,7 +3809,7 @@ static void update_world_models(RenderContext *rc)
             }
         }
         m = (const float *)(o + WM_XF);
-        if (readable(bsp, 0xF4) && strncmp((const char *)bsp + 4, "final_pad", 9) == 0) {   /* diagnostics: the alien intro's lift */
+        if (g_diag && readable(bsp, 0xF4) && strncmp((const char *)bsp + 4, "final_pad", 9) == 0) {   /* diagnostics: the alien intro's lift */
             static DWORD lastfp;
             DWORD now = GetTickCount();
             if (now - lastfp > 1000) {
@@ -4190,6 +4201,9 @@ static void render_world(const uint8_t *sd)
             g_world_sun = cvar_int("avp2m_worldsun", 1);
             g_skin_normalize = cvar_int("avp2m_skinnorm", 1);
             g_wm_vis = cvar_int("avp2m_wmvis", 1);
+            g_squarepx = cvar_int("avp2m_squarepx", 1);
+            g_diag = cvar_int("avp2m_diag", 0);
+            g_mdl_nodepth = cvar_int("avp2m_mdlnodepth", 0);
             g_wm_strict = cvar_int("avp2m_wmstrict", 1);
             g_light_anims = cvar_int("avp2m_lightanims", 1);
             {
@@ -4219,7 +4233,7 @@ static void render_world(const uint8_t *sd)
            tall), which stretched the menu characters vertically. Derive the vertical scale from the
            horizontal one and the viewport shape. avp2m_squarepx: 0 off, 1 menus square pixels + levels Hor+ (default),
            2 all scenes square pixels from the horizontal FOV. */
-        int sq = cvar_int("avp2m_squarepx", 1);
+        int sq = g_squarepx;
         if (rc) {   /* diagnostics: scene global light values (stock 0x100103c2 copies +0x38..+0x70) */
             static float last[15]; static int nll;
             const float *gl = (const float *)(sd + 0x38);
