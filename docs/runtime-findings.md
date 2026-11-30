@@ -414,3 +414,12 @@ in one mode (flag 0x100578ec). The renderer did not read any of these. The
 a_open hangar floor's lightmaps decode to near black (mean 0-7, base anim
 only), yet stock shows it evenly grey: logging the per-scene values comes
 first.
+
+The a_open run logged constant values: +0x50 = 1,1,1, +0x5C = 1,1,1, model add
+0. The flag that doubles the lightmap ramps is the console variable
+`Saturate` (registered at 0x100114c2, default 0; AVP2's autoexec sets
+`SATURATE 1`). With it, stock draws the lightmap pass with SRCBLEND
+DESTCOLOR (0x1000a8c0, 0x1000a70d, 0x1000a2a7: 9 instead of 1), so a
+lightmapped surface is 2 x lightmap x texture. The renderer drew 1 x, half
+as bright as stock everywhere (the darker a_open outdoors and hangar). It
+now follows `Saturate` (`avp2m_saturate` -1, or 0/1 to force).

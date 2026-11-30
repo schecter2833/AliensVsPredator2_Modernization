@@ -218,6 +218,10 @@ typedef struct RenderContext {
 } RenderContext;
 static RenderContext *g_cur_ctx;
 static float g_lmscale = 1.0f;       /* cvar avp2m_lmscale x100 */
+/* The engine's "Saturate" console variable (on in AVP2's default autoexec): stock blends the lightmap pass
+   with SRCBLEND DESTCOLOR instead of ZERO (0x1000a8c0, 0x1000a70d), i.e. 2 x lightmap x texture, and builds
+   its lightmap ramps doubled (0x10017e2b). Without it every lightmapped surface was half as bright as stock. */
+static float g_lm_sat = 1.0f;
 static float g_sun_dir[3], g_sun_col[3];   /* RenderStruct +0x138 / +0x144, read per frame */
 static int g_sun_on;
 static float g_model_sat = 2.0f;        /* model color multiplier (stock: 2x); cvar avp2m_modelsat x100 */
@@ -3927,7 +3931,7 @@ static void write_camera(const float *pos, const float *rot, float xfov, float y
         float *o = (float *)map.pData;
         int i, j;
         for (i = 0; i < 4; i++) for (j = 0; j < 4; j++) o[i * 4 + j] = m[j * 4 + i];
-        o[16] = g_lmscale; o[17] = (float)g_lmdebug; o[18] = hdr_on ? 1.0f : 0.0f; o[19] = 0;
+        o[16] = g_lmscale * g_lm_sat; o[17] = (float)g_lmdebug; o[18] = hdr_on ? 1.0f : 0.0f; o[19] = 0;
         ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cb3d, 0);
     }
 }
@@ -4172,6 +4176,13 @@ static void render_world(const uint8_t *sd)
         if (now - last > 500) {
             float sc = (float)cvar_int("avp2m_lmscale", 100) / 100.0f;
             g_lmscale = (sc > 0.05f && sc < 8.0f) ? sc : 1.0f;
+            {
+                const char *sat = cvar_string("Saturate");
+                int on = sat && atof(sat) != 0, forced = cvar_int("avp2m_saturate", -1);
+                if (forced >= 0) on = forced > 0;
+                if ((on ? 2.0f : 1.0f) != g_lm_sat) rlog("lightmaps: Saturate %s -> x%d", on ? "on" : "off", on ? 2 : 1);
+                g_lm_sat = on ? 2.0f : 1.0f;
+            }
             g_lmdebug = cvar_int("avp2m_lmdebug", 0);
             g_hdr = cvar_int("avp2m_hdr", 0);
             g_particle_scale = (float)cvar_int("avp2m_psize", 100) / 100.0f;
@@ -4515,6 +4526,13 @@ static int __cdecl r_init(RenderInit *init)
     g_widescreen = cvar_int("avp2m_widescreen", 1) != 0;
     g_hud_edges = cvar_int("avp2m_hudedges", 1) != 0;
     g_lmscale = (float)cvar_int("avp2m_lmscale", 100) / 100.0f;
+    {
+        const char *sat = cvar_string("Saturate");
+        int on = sat && atof(sat) != 0;
+        if (cvar_int("avp2m_saturate", -1) >= 0) on = cvar_int("avp2m_saturate", -1) > 0;
+        if ((on ? 2.0f : 1.0f) != g_lm_sat) rlog("lightmaps: Saturate %s -> x%d", on ? "on" : "off", on ? 2 : 1);
+        g_lm_sat = on ? 2.0f : 1.0f;
+    }
     if (!(g_lmscale > 0.05f && g_lmscale < 8.0f)) g_lmscale = 1.0f;
     g_lmdebug = cvar_int("avp2m_lmdebug", 0);
     rlog("Init %lux%lu windowed=%d vsync=%d hwnd=%p", (unsigned long)g_w, (unsigned long)g_h,
