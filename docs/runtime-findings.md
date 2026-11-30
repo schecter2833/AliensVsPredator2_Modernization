@@ -636,3 +636,16 @@ BINKSURFACE32), and a Blt or BltFast onto the back buffer uploads the frame to
 a texture and draws it into the game target in the engine's screen
 coordinates. Calls the player does not make return E_NOTIMPL with the right
 stdcall argument count. `avp2m_video 0` turns it off.
+
+## Alien start (a_open elevator shaft): object-only lights, Hunting vision
+
+- The shaft and its detail pieces are world models (`elev_shaft_2`, `elev_detail`) with dark textures (DTX flags 8, not fullbright) and dark baked lightmaps (mean about 11).
+- The lights around the start have `FLAG_ONLYLIGHTOBJECTS` (flags 0xc1 / 0x81). One of them has colour 100,120,127. Under stock's (2C - 255) rule that colour takes light away.
+- Stock `ApplyVisibleDynamicLight` keeps these lights off the world. We applied them to the walls, so the nearest walls went white and the shaft behind went black.
+- With `avp2m_lightflags 1` (the default) the start matches the stock screenshot.
+- `FLAG_ONLYLIGHTWORLD` (0x20) lights now stay off models in the same way.
+- Alien Hunting vision sets `InvertHack 1` and `LMFullBright 1`:
+  - Stock skips the lightmap and vertex-light passes, so the world shows at texture brightness.
+  - After every object, stock draws a quad in the light-scale colour with INVDESTCOLOR / ZERO, which inverts the scene.
+  - The overlay `alien_overlay1.dtx` is a white DXT5 texture whose alpha is 0 in the middle and about 160 at the edges, so the inversion turns it into a dark vignette.
+- Stock fog colour goes through sqrt(c / 512) x 255 (`d3d_PackSqrtRGB`).
