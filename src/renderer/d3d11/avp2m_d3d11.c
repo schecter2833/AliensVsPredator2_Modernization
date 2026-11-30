@@ -1666,6 +1666,46 @@ static const uint8_t *engine_vis_bsp(const uint8_t *world)
     return fn(world);
 }
 
+/* The level polygons stock draws in normal play (AVP2-Reconstructed d3dren tagnodes.cpp d3d_TagVisibleLeaves,
+   world de_mainworld.cpp SetupLeafPolies): the world tree query walks the VisBSP's leaves, and each leaf lists
+   polygons of the level's BSPs by (world, poly) index, resolved to WorldPoly pointers at load. The VisBSP keeps
+   them all in one array, WorldBsp +0x90 (m_LeafPolies) with the count at +0x94. Sorted here for lookups. */
+static const uint8_t **g_leafpolys;
+static uint32_t g_nleafpolys;
+static int cmp_ptr(const void *a, const void *b)
+{
+    uintptr_t x = (uintptr_t)*(const uint8_t *const *)a, y = (uintptr_t)*(const uint8_t *const *)b;
+    return x < y ? -1 : x > y;
+}
+static uint32_t leafpolys_build(const uint8_t *vis)
+{
+    const uint8_t *arr;
+    uint32_t n, i, m = 0;
+    free(g_leafpolys); g_leafpolys = NULL; g_nleafpolys = 0;
+    if (!vis || !readable(vis, 0x98)) return 0;
+    arr = RDPTR(vis, 0x90);
+    n = RD32(vis, 0x94);
+    if (!n || n > 4000000 || !readable(arr, (UINT_PTR)n * 4)) return 0;
+    g_leafpolys = (const uint8_t **)malloc((size_t)n * sizeof *g_leafpolys);
+    if (!g_leafpolys) return 0;
+    for (i = 0; i < n; i++) {
+        const uint8_t *pp = RDPTR(arr, i * 4);
+        if (pp) g_leafpolys[m++] = pp;
+    }
+    qsort(g_leafpolys, m, sizeof *g_leafpolys, cmp_ptr);
+    {   /* drop duplicates (a polygon can sit in several leaves) */
+        uint32_t k = 0;
+        for (i = 0; i < m; i++) if (!k || g_leafpolys[k - 1] != g_leafpolys[i]) g_leafpolys[k++] = g_leafpolys[i];
+        m = k;
+    }
+    g_nleafpolys = m;
+    return m;
+}
+static int leafpoly_has(const uint8_t *poly)
+{
+    return g_nleafpolys && bsearch(&poly, g_leafpolys, g_nleafpolys, sizeof *g_leafpolys, cmp_ptr) != NULL;
+}
+
 static void vkeys_build(const uint8_t *list, uint32_t nbsp)
 {
     uint32_t b, pass, nmain = 0, nvis = 0, npoly = 0, first_vis = 0xFFFFFFFFu, last_main = 0;
@@ -2148,7 +2188,7 @@ static void build_world(RenderContext *rc)
     rc->wmlit = (uint8_t *)calloc(nbsp ? nbsp : 1, 1);
     rc->nbsps = (rc->bsps && rc->bsp_xf && rc->sky && rc->wm && rc->wmvis && rc->wmown && rc->wmck && rc->wmadd && rc->wmcol && rc->wmlit) ? nbsp : 0;
     {
-        int vmode = cvar_int("avp2m_visbsp", 3);   /* see g_visbsp_mode */
+        int vmode = cvar_int("avp2m_visbsp", g_parity ? 5 : 3);   /* see g_visbsp_mode; 5 = stock */
         uint32_t q;
         vis_bsp = engine_vis_bsp(world);
         for (q = 0; q < nbsp; q++) {
@@ -2165,6 +2205,11 @@ static void build_world(RenderContext *rc)
         }
         if (q == nbsp) { rlog("world: engine vis BSP %p is not in the BSP list", (const void *)vis_bsp); vis_bsp = NULL; }
         if (vmode == 4 && !vis_bsp) { rlog("world: avp2m_visbsp 4 needs the engine vis BSP; using mode 3"); vmode = 3; }
+        if (vmode == 5) {
+            uint32_t nl = leafpolys_build(vis_bsp);
+            rlog("world: VisBSP leaves reference %lu level polygons (avp2m_visbsp 5)", (unsigned long)nl);
+            if (!nl) { rlog("world: no leaf polygons; using VisBSP mode 3"); vmode = 3; }
+        }
         g_visbsp_mode = vmode;
         if (vmode == 2 || vmode == 3) vkeys_build(list, nbsp); else vkeys_free();
     }
@@ -2315,7 +2360,14 @@ static void build_world(RenderContext *rc)
             }
             covered = 0;
             borrow = NULL;
-            if (g_visbsp_mode == 4) {
+            if (g_visbsp_mode == 5) {
+                /* avp2m_visbsp 5: as stock in play, the level's own BSPs (main world, terrain, VisBSP) draw only
+                   the polygons the VisBSP's leaves list; world models (0x02) draw as before */
+                if ((RD32(bsp, 0x48) & 0x3C) && !(RD32(bsp, 0x48) & 0x02)) {
+                    if (!leafpoly_has(poly)) { visdup++; continue; }
+                    visdraw++;
+                }
+            } else if (g_visbsp_mode == 4) {
                 /* avp2m_visbsp 4: as stock, only the engine's vis BSP among the main world and VisBSP */
                 if ((RD32(bsp, 0x48) & 0x30) && bsp != vis_bsp) { visdup++; continue; }
                 if (RD32(bsp, 0x48) & 0x30) visdraw++;
@@ -5068,11 +5120,6 @@ static void __cdecl vis_on_object_list(void *list_head, uint8_t ***out, uint32_t
 static void __cdecl vis_on_leaf(uint8_t *leaf) { (void)leaf; }
 static int __cdecl vis_always(const uint8_t *p) { (void)p; return 1; }
 
-static int cmp_ptr(const void *a, const void *b)
-{
-    uintptr_t x = (uintptr_t)*(uint8_t *const *)a, y = (uintptr_t)*(uint8_t *const *)b;
-    return (x > y) - (x < y);
-}
 
 /* Model objects keep their Model pointer at +0x1F8 in AVP2 and at +0x1FC in
  * Primal Hunt, whose engine build inserts a field near +0x1D0 (the stock PH

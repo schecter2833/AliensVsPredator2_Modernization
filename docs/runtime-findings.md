@@ -565,3 +565,27 @@ sprite with the light grid at its position: (object colour x world colour +
 the dynamic lights' (2c - 255) x (1 - d/r) x 0.7) x grid / 255. Particle
 systems are not lit. The renderer drew sprites at their object colour; it
 now lights them (`avp2m_sprlight`).
+
+## Which level polygons stock draws (from AVP2-Reconstructed)
+
+[AVP2-Reconstructed](https://github.com/lemiur/AVP2-Reconstructed) (GPL-2.0) is
+a byte-matching decompilation of AVP2 1.0.9.6's lithtech.exe, with AVP2's
+d3d.ren reconstructed beside it. It corrects the earlier note that stock
+draws GetVisBSP's polygons:
+- d3dren 0x10039510 calls d3d_TagVisibleLeaves(0) when the world has a VisBSP
+  (MainWorld flag 2) and DrawAll is off: the world tree vis query, whose leaf
+  callback (ProcessVisibleLeaf) tags each visible leaf's polygon list. Only
+  without a VisBSP or with DrawAll does it walk GetVisBSP's own polygons
+  (0x10039100).
+- The leaves belong to the VisBSP, but each leaf's list holds (world, poly)
+  indices into the level's BSPs, resolved at load by MainWorld::SetupLeafPolies
+  (0x0042bd50). They point at the main world's (PhysicsBSP) and terrain's
+  polygons, each drawn with its own lightmap. All of them sit in one array,
+  VisBSP +0x90 (m_LeafPolies), count +0x94.
+- thecanonmaster's d3d11_avp2 renderer draws the PhysicsBSP and terrain for
+  the same reason.
+
+`avp2m_visbsp 5` (now the default) draws exactly the level polygons in that
+array; world models are drawn as before. The pairing and lightmap borrowing of
+mode 3 were approximations of this. Mode 4 (GetVisBSP's own polygons) is
+stock's DrawAll fallback, not what play shows.
