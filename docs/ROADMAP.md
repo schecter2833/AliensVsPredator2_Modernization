@@ -82,6 +82,9 @@ New components get written in Rust where it fits; the existing C renderer gets p
 An injected DLL that patches `lithtech.exe` at runtime. The files on disk are never touched.
 - [x] Frame limiter: the stock engine runs uncapped (2000+ fps in menus, ~900 fps in game). Done in the renderer: `avp2m_maxfps` (high-resolution waitable timer; holds 60 exactly with vsync off)
 - [ ] Frame-time / physics fix for high FPS (movement, jumping and wall-walking break above ~60 FPS)
+  - [x] World runs fast above 100 FPS: server tick gate in memory (`avp2m_worldtick`, AVP2 1.0.9.6; Primal Hunt's engine still to do)
+  - [ ] Animation time truncated to whole milliseconds; millisecond clock (avp2src M-11, M-12)
+  - [ ] Per-frame amounts in the game code: movement stop threshold, crouch/ladder damping (avp2src M-14), patched in memory in cshell.dll / object.lto
 - [x] Raw mouse input / acceleration: not needed. The engine already reads DirectInput deltas (no Windows pointer acceleration) and pins the Windows cursor to the window centre every frame, so menus and mouselook work in scaled fullscreen. Cursor calls are hooked and logged (`src/compat/cursor_hooks.c`); game-mode-sized `ClipCursor` rectangles would be mapped to the shown image
 - [x] `avp2m_quitafter N`: closes the game N seconds after the first frame, and `avp2m_shotevery N` saves the game image every N seconds to `avp2m_shots\`, for unattended test runs (start a level directly with `+runworld worlds\exp\exh1s1`)
 - [ ] Controller support (XInput / SDL)

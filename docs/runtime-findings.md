@@ -589,3 +589,28 @@ draws GetVisBSP's polygons:
 array; world models are drawn as before. The pairing and lightmap borrowing of
 mode 3 were approximations of this. Mode 4 (GetVisBSP's own polygons) is
 stock's DrawAll fallback, not what play shows.
+
+## High frame rates: the world runs fast (AVP2-Reconstructed, avp2src M-10)
+
+AVP2's lithtech.exe runs the single-player and listen server in process.
+CServerMgr::Update (0x00483520) runs one game tick per call, and the client
+calls it every frame; each tick adds the real frame time clamped to 0.01..0.2 s
+(MIN_FRAMETIME / MAX_FRAMETIME). Above 100 frames a second every frame still
+adds 10 ms, so the world runs at (frame rate / 100) x real time (avp2src
+measured 1.44x at 139 fps and 2.37x at 237 fps with the retail binaries). Our
+renderer has no frame cap by default, so at high refresh rates this hit
+single player.
+
+The renderer now wraps that function in memory (`src/compat/timing_fixes.c`,
+applied only when its first 0x4C bytes match AVP2 1.0.9.6; lithtech.exe has no
+relocations, base 0x400000). When the world is running and less than 10 ms of
+server time has passed, it calls the original with UPDATEFLAG_NONACTIVE, which
+services packets and the network but runs no tick, then restores m_LastTime
+(+0xAE4) so the time accumulates. `avp2m_worldtick 0` turns it off; the log
+reports ticks against network-only calls.
+
+Not done yet (avp2src M-11, M-12, M-14): animation times truncated to whole
+milliseconds (animations and the pistol's fire rate run slow at high frame
+rates), the millisecond engine clock, and a few per-frame amounts in the game
+code (the stop threshold and crouch/ladder damping in CharacterMovement, debris
+bounce, spark chance), which need patches in cshell.dll / object.lto.

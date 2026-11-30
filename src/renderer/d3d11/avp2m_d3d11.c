@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include "../../compat/game_fixes.h"
+#include "../../compat/timing_fixes.h"
 #include "../../compat/cursor_hooks.h"
 #include <stddef.h>
 #include <string.h>
@@ -5755,6 +5756,8 @@ static void ensure_mouse_front(void)
     rlog("mouse: coordinate mapper %d on top of window procedure %p", k, (void *)g_mouse_old[k]);
 }
 
+static void timing_log(const char *what) { rlog("timing fix applied: %s", what); }
+
 static void __cdecl r_swap_buffers(uint32_t flags)
 {
     (void)flags;
@@ -5768,6 +5771,24 @@ static void __cdecl r_swap_buffers(uint32_t flags)
             else rlog("game fixes disabled (avp2m_gamefixes 0)");
         }
         if (avp2m_game_fix_news(&fname, &fwhere)) rlog("game fix applied at %p: %s", fwhere, fname);
+    }
+    {   /* frame-rate fixes for the engine (src/compat/timing_fixes.c); cvar avp2m_worldtick 0 turns the
+           server tick gate off (read every second) */
+        static int installed;
+        static DWORD tlast;
+        DWORD tnow = GetTickCount();
+        if (!installed) {
+            installed = 1;
+            if (!avp2m_install_timing_fixes(timing_log)) rlog("timing fixes: none applied (not AVP2 1.0.9.6 lithtech.exe)");
+        }
+        if (tnow - tlast > 1000) {
+            static int tlog;
+            unsigned long tk, sk;
+            tlast = tnow;
+            avp2m_timing_fix_enable(cvar_int("avp2m_worldtick", 1));
+            avp2m_timing_fix_stats(&tk, &sk);
+            if (tlog < 6 && tk + sk > 0) { tlog++; rlog("world ticks: %lu ran, %lu network-only calls", tk, sk); }
+        }
     }
     {   /* cursor call hooks (src/compat/cursor_hooks.c); cshell.dll loads late, so look again every second */
         static DWORD last;

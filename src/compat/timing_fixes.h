@@ -1,0 +1,14 @@
+#ifndef AVP2M_TIMING_FIXES_H
+#define AVP2M_TIMING_FIXES_H
+
+/* Frame-rate fixes for the original engine, in memory (see timing_fixes.c). */
+typedef void (*timing_fix_log_fn)(const char *what);
+
+/* Install every fix whose original code is found; returns how many. Call once, on the main thread. */
+int avp2m_install_timing_fixes(timing_fix_log_fn log);
+/* Switch the server tick gate on or off at run time (cvar avp2m_worldtick). */
+void avp2m_timing_fix_enable(int server_gate);
+/* Calls of CServerMgr::Update that ran a tick, and that only serviced the network. */
+void avp2m_timing_fix_stats(unsigned long *ticks, unsigned long *skipped);
+
+#endif
