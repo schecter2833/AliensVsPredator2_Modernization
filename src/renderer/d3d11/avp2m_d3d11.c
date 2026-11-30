@@ -190,6 +190,7 @@ static int g_spr_light = 1;       /* cvar avp2m_sprlight: sprites lit by the lig
 static int g_light_add_poly = 1;  /* engine console variable LightAddPoly (stock default 1) */              /* FogEnable (and avp2m_fog), read each level frame */
 static float g_hor_factor = 1.0f;       /* Hor+ widening of the current scene (target width / 4:3 width) */
 static int g_wide_overlays = 1;         /* cvar avp2m_wideoverlay: full-view camera overlays cover the wide screen */
+static int g_light_flags = 1;     /* cvar avp2m_lightflags: lights obey FLAG_ONLYLIGHTWORLD / FLAG_ONLYLIGHTOBJECTS */
 static int g_vision = 1;          /* cvar avp2m_vision: follow the vision-mode console variables InvertHack and LMFullBright */
 static int g_lm_fullbright;       /* engine console variable LMFullBright (alien Hunting vision): world drawn at texture brightness */
 static int g_invert_hack;         /* engine console variable InvertHack (alien Hunting vision): the scene is inverted at the end */
@@ -220,6 +221,7 @@ static void read_fog(void)
     }
     g_light_add_poly = cvar_int("LightAddPoly", 1);
     g_vision = cvar_int("avp2m_vision", g_parity);
+    g_light_flags = cvar_int("avp2m_lightflags", g_parity);
     g_wide_overlays = cvar_int("avp2m_wideoverlay", 1);
     g_fog_sqrt = cvar_int("avp2m_fogsqrt", g_parity);
     {
@@ -2392,11 +2394,11 @@ static void build_world(RenderContext *rc)
                         }
                         rlog("probe verts:%s", vb);
                     }
-                    rlog("probe: bsp %lu '%s' info %08lx poly at %d,%d,%d normal x100 %d,%d,%d nv %lu flags %08lx tex %p %lux%lu fmt %lu mean %06lx cut50 %lu%%%s",
+                    rlog("probe: bsp %lu '%s' info %08lx poly at %d,%d,%d normal x100 %d,%d,%d nv %lu flags %08lx tex %p %lux%lu fmt %lu mean %06lx cut50 %lu%% dtx %lx%s",
                          (unsigned long)b, nm, (unsigned long)RD32(bsp, 0x48), (int)cx, (int)cy, (int)cz,
                          (int)(plane[0] * 100), (int)(plane[1] * 100), (int)(plane[2] * 100), (unsigned long)nv,
                          (unsigned long)sflags, (void *)tq, tq ? (unsigned long)tq->w : 0ul, tq ? (unsigned long)tq->h : 0ul,
-                         tq ? (unsigned long)tq->fmt : 0ul, tq ? (unsigned long)tq->mean : 0ul, tq ? (unsigned long)tq->cut50 : 0ul,
+                         tq ? (unsigned long)tq->fmt : 0ul, tq ? (unsigned long)tq->mean : 0ul, tq ? (unsigned long)tq->cut50 : 0ul, tq ? (unsigned long)tq->dtxflags : 0ul,
                          (sflags & SURF_SKY) ? " SKY-skipped" : (sflags & SURF_INVISIBLE) ? " INVISIBLE-skipped" : "");
                 }
             }
@@ -3008,6 +3010,7 @@ static void gather_model_lights(const uint8_t *world, const float *center, float
     for (i = 0; i < g_nvis_objs; i++) {
         const uint8_t *o = g_vis_objs[i];
         if (o[OBJ_TYPE] != 4 || !readable(o, 0x1B4)) continue;
+        if (g_light_flags && (RD32(o, OBJ_FLAGS) & 0x20)) continue;   /* FLAG_ONLYLIGHTWORLD: not models (stock ApplyVisibleDynamicLight) */
         add_mlight((const float *)(o + OBJ_POS), *(const float *)(o + 0x1B0), o[0x94], o[0x95], o[0x96]);
     }
 }
@@ -4393,6 +4396,7 @@ static void write_dlights_f(const float *campos, int enable, int fog)
             float rad, d2;
             uint32_t j, slot;
             if (o[OBJ_TYPE] != 4 || !readable(o, 0x1B4)) continue;
+            if (g_light_flags && (RD32(o, OBJ_FLAGS) & 0x80)) continue;   /* FLAG_ONLYLIGHTOBJECTS: not the world (stock ApplyVisibleDynamicLight) */
             p = (const float *)(o + OBJ_POS);
             rad = *(const float *)(o + 0x1B0);
             if (!(rad > 0) || (o[0x94] | o[0x95] | o[0x96]) == 0) continue;
