@@ -2,6 +2,8 @@
 
 The guiding rule: **never modify the original game modules or data** (`CShell.DLL`, `Object.LTO`, `.rez` content). Multiplayer servers verify them, and keeping them stock is what lets this project's players join existing 1.0.9.6 servers.
 
+**Long-term goal: a truly modern and modular version of AVP2 and Primal Hunt.** Every part (renderer, input, sound, launcher, server, content loaders) is a separate, replaceable module behind a documented interface, configured from one place, so features can be added, swapped or switched off without touching the others or the original game files.
+
 ## Phase 0: Baseline and research
 - [x] Inventory the retail binaries (imports, exports, RTTI). See [FINDINGS.md](FINDINGS.md).
 - [x] REZ archive reader (`tools/rez.py`)
@@ -98,6 +100,35 @@ An injected DLL that patches `lithtech.exe` at runtime. The files on disk are ne
 - [ ] Sound backend in place of Miles (`mss32.dll`), e.g. OpenAL Soft
 - [ ] Linux dedicated server (the original 1.0.9.6 Linux server is a useful reference)
 - [ ] 64-bit builds would need the game modules reimplemented too, so they're out of scope until much later
+
+## Phase 5: Unified front end
+One place to start everything, for both games.
+- [ ] **One main menu for both campaigns.** AVP2 and Primal Hunt use different engine builds and game modules, and Primal Hunt only plays its own campaigns, so one running game can't load both. First step: a modern launcher (outside the game) that lists every level of both campaigns and starts the right engine, `-rez` set and `+runworld` level. A true in-game shared menu needs the engine work of Phase 4.
+- [ ] **Multiplayer for both games from one menu.** A server browser in the same launcher that reads the community master server for both games, shows AVP2 and Primal Hunt servers side by side, and starts the matching game to join (the two games' servers aren't cross-compatible). Hosting from the same menu.
+- [ ] Shared settings (resolution, graphics, controls) applied to both games.
+
+## Phase 6: Level creation tools
+- [ ] Document the original toolchain (the AVP2 SDK's DEdit and the level compile steps) and get it running on modern Windows.
+- [ ] Modern pipeline: edit levels in Blender (or a dedicated editor) and compile to the game's `.DAT` format. Existing community tools to build on: DAT importers for Blender and the DAT to LTA converter (see [references.md](references.md)).
+- [ ] Live preview of a level in our renderer while editing, with the same lighting as in game.
+- [ ] Custom levels load as mods (Phase 1b mod folders), multiplayer maps included.
+
+## Phase 7: Upscaling and modern image quality
+Builds on the D3D11 renderer.
+- [ ] **AMD FSR 1** (spatial upscaling): a shader pass, works in the current 32-bit renderer on any GPU. First target.
+- [ ] **Temporal upscaling and anti-aliasing: FSR 2/3, DLSS, DLAA, XeSS.** These need depth, per-pixel motion vectors and camera jitter from the renderer. Our renderer owns every transform, so it can produce them. Constraints to check: NVIDIA's DLSS SDK ships 64-bit libraries only (AVP2 is a 32-bit game), so DLSS/DLAA likely needs either an out-of-process 64-bit presenter or the 64-bit engine of Phase 4. FSR 2/3 is open source and can be built for 32-bit.
+- [ ] Frame generation, after temporal upscaling works.
+
+## Phase 8: Path-traced relighting (RTX Remix style)
+- [ ] **RTX Remix compatibility mode.** Remix only hooks Direct3D 9 fixed-function games (32-bit ones through its bridge), so a D3D11 renderer can't be remixed directly. Option: a second renderer module that draws through D3D9 fixed function for Remix to capture (avp2src's D3D9 port shows the shape), giving Remix's relighting, material replacement and path tracing with Remix's own tools.
+- [ ] **Own ray-traced lighting** in our renderer as an alternative: ray-traced shadows, global illumination and reflections from the level geometry and its lights. Needs Direct3D 12 / DXR or Vulkan ray tracing, and possibly the 64-bit engine.
+- [ ] Physically based materials (normal, roughness, emissive) from texture packs, shared with Phase 1b.
+
+## Phase 9: Model swaps (e.g. Aliens vs. Predator 2010)
+- [ ] Model replacement loader (Phase 1b) that accepts modern formats (glTF/FBX) with higher-poly meshes and PBR materials.
+- [ ] Skeleton retargeting: map a replacement model's bones to the AVP2 skeleton so the game's own animations drive it (the AVP2 2010 characters use a different rig and animation set).
+- [ ] Per-character swap profiles (marine, alien, predator, NPCs, weapons) as mods.
+- [ ] Legal note: AVP 2010 assets belong to Rebellion/SEGA. The project ships only the loader and conversion tools; players extract assets from a copy they own.
 
 ## Non-goals (for now)
 - Rewriting the game logic in `CShell` / `Object.LTO` (it would break multiplayer verification)
