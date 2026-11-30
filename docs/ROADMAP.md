@@ -30,8 +30,10 @@ Client-side only, so no effect on multiplayer.
 - [x] Reverse `GetSupportedModes` / `FreeModeList` and how the engine enumerates `*.ren`
 - [x] **Milestone 1:** Direct3D 11 renderer drawing all 2D (menus, HUD, fonts, fades), with vsync and correct window placement (`src/renderer/d3d11`)
 - [ ] **Milestone 2:** 3D world in D3D11 (`RenderScene`: world geometry, lightmaps, models, sprites, particles, effects). Playable, including multiplayer; checked against the stock renderer on the alien intro (`a_open`) and the three first levels. Open items:
-  - [ ] a_open hangar still darker than stock after the `Saturate` lightmap doubling (its floor lightmaps decode near black; find the remaining light source)
-  - [ ] a_open hangar: floating geometry pieces and wide yellow streaks on the floor (user-marked)
+  - [ ] a_open hangar still darker than stock after the `Saturate` lightmap doubling. Likely cause (from avp2src): stock draws only GetVisBSP's polygons, each with its own lighting; the hangar floor's VisBSP copies have no lightmap and are drawn with the level's vertex colours, not the main world's near-black lightmap. Test `avp2m_visbsp 4` (and the new `avp2m_rawvc`/`avp2m_vcsat` defaults) with Windows HDR off
+  - [ ] a_open hangar: floating geometry pieces and wide yellow streaks on the floor (user-marked). Candidates: main-world geometry stock never draws (`avp2m_visbsp 4`), additive translucent world models drawn as alpha blends (now `avp2m_wtobj`)
+  - [ ] Check the avp2src-derived defaults in play (`avp2m_worldatest`, `avp2m_mdlatest`, `avp2m_fullbright`, `avp2m_wtobj`, `avp2m_dlstock`, `avp2m_rawvc`, `avp2m_vcsat`) on a_open and a marine level; each can be switched off on its own
+  - Reference: [avp2src](https://github.com/nolffan/avp2src) reconstructs the Primal Hunt engine and d3d.ren from source (`src/engine/d3d/ph/`) and has a D3D9 port of the renderer (`src/modern/render/`); its findings are cross-checked against AVP2's d3d.ren before use
   - [ ] Check other levels after the render-vertex-count, Hor+ and `Saturate` changes
 - [ ] Video playback (the engine asks for DirectDraw hooks)
 - [x] Native widescreen and Hor+ FOV, done in the renderer (`avp2m_widescreen`): the game still picks a 4:3 mode, the game target is made as wide as the window, full-screen 3D scenes fill it with a wider horizontal FOV, and menus/HUD stay 4:3 in the middle
