@@ -2021,7 +2021,7 @@ static void build_world(RenderContext *rc)
             RTexture *tex = NULL;
             float iw = 1.0f / 64, ih = 1.0f / 64;
             int lmpage = -1, lmx = 0, lmy = 0, have_vc = 0, dyn = -1;
-            int covered = 0, lmw = 0, lmh = 0;
+            int covered = 0, lmw = 0, lmh = 0, probe_this = 0;
             const uint8_t *borrow = NULL;
             uint32_t vcols[128];
             float P[3] = { 0, 0, 0 }, Q[3] = { 0, 0, 0 }, O[3] = { 0, 0, 0 };
@@ -2058,6 +2058,7 @@ static void build_world(RenderContext *rc)
                 if (nprobe < 3000 && ((probe_name[0] && strncmp((const char *)bsp + 4, probe_name, strlen(probe_name)) == 0) ||
                     (probe_r > 0 && fabsf(cx - probe_x) < probe_r && fabsf(cy - probe_y) < probe_r && fabsf(cz - probe_z) < probe_r &&
                      strncmp((const char *)bsp + 4, "AIVolume", 8) != 0))) {
+                    probe_this = 1;
                     RTexture *tq = get_texture((void *)(uintptr_t)RD32(surface, 0x2C));
                     char nm[33]; int q2;
                     for (q2 = 0; q2 < 32 && bsp[4 + q2] >= 32 && bsp[4 + q2] < 127; q2++) nm[q2] = (char)bsp[4 + q2];
@@ -2229,10 +2230,34 @@ static void build_world(RenderContext *rc)
             /* Vertex colour stream: alpha 1 = lightmapped (colour unused); otherwise the
              * gouraud light from the light animations, or mid grey if there is none. */
             if (lmpage < 0 && (have_vc = lm_vertex_colors(world, poly, nv, vcols)) != 0) gouraud++;
-            if (probe_name[0] && strncmp((const char *)bsp + 4, probe_name, strlen(probe_name)) == 0 && nprobe < 3000) {
+            if (probe_this && nprobe < 3000) {
                 const uint8_t *refs2 = RDPTR(poly, 0x0C);
                 uint32_t nref2 = RD32(poly, 0x10);
                 nprobe++;
+                {   /* every light reference of this polygon */
+                    const uint8_t *anims2 = RDPTR(world, 0x08);
+                    uint32_t nanim2 = RD32(world, 0x0C), r2;
+                    for (r2 = 0; r2 < nref2 && r2 < 16 && readable(refs2, nref2 * 4); r2++) {
+                        uint32_t ai2 = ((const uint16_t *)(refs2 + r2 * 4))[0], ei2 = ((const uint16_t *)(refs2 + r2 * 4))[1];
+                        const uint8_t *an;
+                        char nm2[33];
+                        if (ai2 >= nanim2 || !readable(anims2, (UINT_PTR)nanim2 * 0x60)) continue;
+                        an = anims2 + ai2 * 0x60;
+                        memcpy(nm2, an, 32); nm2[32] = 0;
+                        { int z3; for (z3 = 0; z3 < 32 && nm2[z3]; z3++) if (nm2[z3] < 32 || nm2[z3] > 126) { nm2[z3] = 0; break; } }
+                        rlog("probe ref: anim %lu '%s' entry %lu shadow %lu frames %d/%d blend %lu inten x100 %d pos %d,%d,%d col %d,%d,%d rad %d",
+                             (unsigned long)ai2, nm2, (unsigned long)ei2, (unsigned long)RD32(an, 0x20), (int)RD32(an, 0x34), (int)RD32(an, 0x38),
+                             (unsigned long)(RD32(an, 0x3C) & 0xFF), (int)(*(const float *)(an + 0x40) * 100),
+                             (int)((const float *)(an + 0x44))[0], (int)((const float *)(an + 0x44))[1], (int)((const float *)(an + 0x44))[2],
+                             (int)((const float *)(an + 0x50))[0], (int)((const float *)(an + 0x50))[1], (int)((const float *)(an + 0x50))[2],
+                             (int)*(const float *)(an + 0x5C));
+                    }
+                    if (lmpage >= 0 && lmw > 0 && lmh > 0) {
+                        uint32_t q9, sr = 0, sg = 0, sb2 = 0, nn = (uint32_t)(lmw * lmh);
+                        for (q9 = 0; q9 < nn && q9 < LM_MAX_TEXELS; q9++) { sr += (lmpix[q9] >> 16) & 255; sg += (lmpix[q9] >> 8) & 255; sb2 += lmpix[q9] & 255; }
+                        rlog("probe lmmean: %lu,%lu,%lu over %lu texels", (unsigned long)(sr / nn), (unsigned long)(sg / nn), (unsigned long)(sb2 / nn), (unsigned long)nn);
+                    }
+                }
                 rlog("probe light: lmpage %d nref %lu anim %d vc %d cols %06lx %06lx %06lx%s", lmpage, (unsigned long)nref2,
                      poly_has_anim(world, poly), have_vc, have_vc ? (unsigned long)(vcols[0] & 0xFFFFFF) : 0ul,
                      have_vc && nv > 1 ? (unsigned long)(vcols[1] & 0xFFFFFF) : 0ul, have_vc && nv > 2 ? (unsigned long)(vcols[2] & 0xFFFFFF) : 0ul,
