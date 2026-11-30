@@ -529,3 +529,17 @@ texture multiplies (mr_DrawPolyDynLights with MultipassGouraud 1). A light
 colour under half therefore darkens. The renderer added colour x linear
 falloff x N.L after the lightmap's doubling; `avp2m_dlstock 1` now uses the
 stock formula.
+
+## Fog (from avp2src)
+
+The renderer had no fog. Stock fogs per vertex from engine console
+variables the game sets per level: `FogEnable`, `FogR/G/B`, linear by
+distance between `FogNearZ` and `FogFarZ`; or, with `VFog`, AVP2's vertical
+fog (d3d_CalcVFog: density by height between `VFogMinY` and `VFogMaxY`, the
+eye's own band, the segment split at `VFogMaxY`, capped at `VFogMax`, with
+the retail quirks avp2src keeps). The sky is drawn without fog, additive
+surfaces fog towards black. The renderer now does the same per pixel on the
+world, models and translucent world surfaces (`avp2m_fog`). Sprites and
+particles are not fogged yet (stock fogs each by its position, additive ones
+towards black and multiplicative towards white). The log has a "fog:" line
+whenever the values change.

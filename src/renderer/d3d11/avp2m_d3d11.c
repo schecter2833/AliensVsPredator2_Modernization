@@ -180,7 +180,37 @@ static int g_world_atest = 1;     /* cvar avp2m_worldatest: alpha-test only chro
 static int g_mdl_atest = 1;       /* cvar avp2m_mdlatest: alpha-test only chromakey models, like stock (0: every solid model) */
 static int g_fullbright = 1;
 static int g_wt_obj = 1;
-static int g_dl_stock = 1;        /* cvar avp2m_dlstock: dynamic lights on the world with stock's formula */          /* cvar avp2m_wtobj: translucent world models use the object's colour, alpha and additive flag */      /* cvar avp2m_fullbright: fullbright textures' bright texels over the lighting */   /* cvar avp2m_atestskip: no model alpha test for textures it would remove entirely */
+static int g_dl_stock = 1;
+static int g_fog_on;              /* FogEnable (and avp2m_fog), read each level frame */
+static float g_fog[12];           /* FogR, G, B, NearZ, FarZ, VFog, VFogMax, VFogMinY, MaxY, MinYVal, MaxYVal, Density */
+static const char *cvar_string(const char *name);
+static int cvar_int(const char *name, int def);
+static float cvar_float(const char *name, float def)
+{
+    const char *v = cvar_string(name);
+    return (v && *v) ? (float)atof(v) : def;
+}
+static void read_fog(void)
+{
+    g_fog_on = cvar_int("FogEnable", 0) != 0 && cvar_int("avp2m_fog", 1) != 0;
+    if (!g_fog_on) return;
+    g_fog[0] = cvar_float("FogR", 255); g_fog[1] = cvar_float("FogG", 255); g_fog[2] = cvar_float("FogB", 255);
+    g_fog[3] = cvar_float("FogNearZ", 0); g_fog[4] = cvar_float("FogFarZ", 2000);
+    g_fog[5] = cvar_int("VFog", 0) ? 1.0f : 0.0f; g_fog[6] = cvar_float("VFogMax", 180);
+    g_fog[7] = cvar_float("VFogMinY", 0); g_fog[8] = cvar_float("VFogMaxY", 1300);
+    g_fog[9] = cvar_float("VFogMinYVal", 0.5f); g_fog[10] = cvar_float("VFogMaxYVal", 0);
+    g_fog[11] = cvar_float("VFogDensity", 1800);
+    {
+        static int flog;
+        static float last[12];
+        if (flog < 20 && memcmp(last, g_fog, sizeof last)) {
+            memcpy(last, g_fog, sizeof last); flog++;
+            rlog("fog: colour %d,%d,%d near %d far %d, VFog %d max %d y %d..%d val x100 %d..%d density %d",
+                 (int)g_fog[0], (int)g_fog[1], (int)g_fog[2], (int)g_fog[3], (int)g_fog[4], (int)g_fog[5], (int)g_fog[6],
+                 (int)g_fog[7], (int)g_fog[8], (int)(g_fog[9] * 100), (int)(g_fog[10] * 100), (int)g_fog[11]);
+        }
+    }
+}        /* cvar avp2m_dlstock: dynamic lights on the world with stock's formula */          /* cvar avp2m_wtobj: translucent world models use the object's colour, alpha and additive flag */      /* cvar avp2m_fullbright: fullbright textures' bright texels over the lighting */   /* cvar avp2m_atestskip: no model alpha test for textures it would remove entirely */
 static char g_solo[40];          /* cvar avp2m_solo: draw only world BSPs whose name starts with this (diagnostics) */
 static int g_wm_pose = 1;         /* cvar avp2m_wmpose: place moved lifts/doors from their position and rotation */
 static int g_mdl_cull = 1;    /* cvar avp2m_mdlcull: cull back faces of all model pieces like stock (0: twins only) */
@@ -288,7 +318,26 @@ static const char k_hlsl3d[] =
     "struct VI { float3 p : POSITION; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; };\n"
     "struct VO { float4 p : SV_Position; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 wp : TEXCOORD2; };\n"
     "cbuffer W : register(b1) { float4 w0, w1, w2, wt, wf; };\n"
-    "cbuffer D : register(b2) { float4 dlc; float4 dlp[16]; float4 dlcol[16]; float4 sund; float4 sunc; };\n"
+    "cbuffer D : register(b2) { float4 dlc; float4 dlp[16]; float4 dlcol[16]; float4 sund; float4 sunc;\n"
+    "  float4 fogc; float4 fogp; float4 vfa; float4 vfb; };\n"
+    /* fog (stock d3d_CalcFog / d3d_CalcVFog, avp2src mr_FogFactor / mr_VFogFactor): fogc rgb + on, fogp near, far,
+       VFog on, VFogMax; vfa VFogMinY, MaxY, MinYVal, MaxYVal; vfb 255 / VFogDensity, camera xyz */
+    "float vfval(float y) { if (y <= vfa.x) return vfa.z; if (y >= vfa.y) return vfa.w;\n"
+    "  return (y - vfa.x) / (vfa.y - vfa.x) * (vfa.w - vfa.z) + vfa.z; }\n"
+    "float vfmode(float y) { return y >= vfa.y ? 1 : (y <= vfa.x ? 0 : 2); }\n"
+    "float fogf(float3 wp) { if (fogc.w < 0.5) return 1;\n"
+    "  float3 cam = vfb.yzw; float d = length(wp - cam);\n"
+    "  if (fogp.z < 0.5) return d < fogp.x ? 1 : (d > fogp.y ? 0 : 1 - (d - fogp.x) / max(fogp.y - fogp.x, 0.001));\n"
+    "  float rng = vfa.y != vfa.x ? 1 / (vfa.y - vfa.x) : 0; float vs = vfa.w - vfa.z; float den = vfb.x;\n"
+    "  float em = vfmode(cam.y); float eye = em == 2 ? vfval(cam.y) : (em == 1 ? vfa.w : vfa.z);\n"
+    "  float pm = vfmode(wp.y); float f;\n"
+    "  if (em == pm) { f = pm == 2 ? d * ((wp.y - vfa.x) * rng * vs + eye + vfa.z) * den : d * eye * 2 * den; }\n"
+    "  else { float t = wp.y != cam.y ? (vfa.y - cam.y) / (wp.y - cam.y) : 0;\n"
+    "    float3 hit = float3((wp.x - cam.x) * t + cam.x, vfa.y, (wp.z - cam.z) * t + cam.z);\n"
+    "    f = em == 1 ? length(hit - wp) * (vfval(wp.y) + vfa.w) * den + length(cam - hit) * vfa.w * 2 * den\n"
+    "               : length(cam - hit) * (vfval(cam.y) + vfa.w) * den + length(hit - wp) * vfa.w * 2 * den; }\n"
+    "  f = clamp(f, 0, fogp.w); return (255 - f) / 255; }\n"
+    "float3 fogit(float3 o, float3 wp) { return fogc.w < 0.5 ? o : lerp(fogc.rgb, o, fogf(wp)); }\n"
     "float3 dyn(float3 wp) { float3 l = 0; int n = (int)dlc.x; if (n <= 0) return l;\n"
     "  float3 nn = normalize(cross(ddx(wp), ddy(wp)));\n"
     "  for (int k = 0; k < n; k++) { float3 d = dlp[k].xyz - wp; float dist = length(d) + 1e-4;\n"
@@ -314,11 +363,11 @@ static const char k_hlsl3d[] =
     "  if (lmscale.y > 2.5) return float4(lmc, 1);\n"
     "  if (lmscale.y > 1.5) return float4(i.c.rgb, 1);\n"
     "  if (lmscale.y > 0.5) return float4(saturate(l), 1);\n"
-    "  float3 o = c.rgb * l; return float4(lmscale.z > 0.5 ? o : saturate(o), 1); }\n"
+    "  float3 o = c.rgb * l; return float4(fogit(lmscale.z > 0.5 ? o : saturate(o), i.wp), 1); }\n"
     "float4 ps(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.5); return shade(i, c); }\n"
     "float4 ps_nc(VO i) : SV_Target { return shade(i, t.Sample(s, i.uv)); }\n"
     "float4 ps_fb(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); float4 o = shade(i, c);\n"
-    "  return float4(lerp(o.rgb, c.rgb, c.a), 1); }\n"
+    "  return float4(fogit(lerp(o.rgb, c.rgb, c.a), i.wp), 1); }\n"
     "float4 ps_ms(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(i.c.a > 125.5 / 255.0 ? 1.0 : c.a - i.c.a * (255.0 / 125.0) - 0.002); return shade(i, c); }\n"
     "float4 ps_mse(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(i.c.a > 125.5 / 255.0 ? 1.0 : c.a - i.c.a * (255.0 / 125.0) - 0.002);\n"
     "  float4 o = shade(i, c); float3 e = lm.Sample(sl, i.luv).rgb;\n"
@@ -328,10 +377,10 @@ static const char k_hlsl3d[] =
     "  float3 l = wlight(i);\n"
     "  if (sunc.w > 0.5 && i.c.a < 0.5) l += sunc.rgb * saturate(dot(normalize(cross(ddx(i.wp), ddy(i.wp))), sund.xyz));\n"
     "  float3 o = c.rgb * l * wt.rgb; o = lmscale.z > 0.5 ? o : saturate(o);\n"
-    "  return wf.y > 0.5 ? float4(o * c.a * wt.a, 1) : float4(o, c.a * wt.a); }\n"
+    "  return wf.y > 0.5 ? float4(o * c.a * wt.a * fogf(i.wp), 1) : float4(fogit(o, i.wp), c.a * wt.a); }\n"
     "float4 ps_spr(VO i) : SV_Target { return t.Sample(s, i.uv) * i.c; }\n"
     "float4 ps_mdl(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); float3 o = c.rgb * i.c.rgb;\n"
-    "  return float4(lmscale.z > 0.5 ? o : saturate(o), c.a * i.c.a); }\n";
+    "  return float4(fogit(lmscale.z > 0.5 ? o : saturate(o), i.wp), c.a * i.c.a); }\n";
 
 static const char k_hlsl[] =
     "cbuffer C : register(b0) { float4 xf; };\n"
@@ -513,7 +562,7 @@ static int create_objects(void)
     if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cb3d))) return 0;
     bd.ByteWidth = 80;   /* 3 rows, translucent tint (object colour, alpha), flags (texture alpha, additive) */
     if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cbw))) return 0;
-    bd.ByteWidth = 16 + 32 * 16 + 32;   /* dynamic lights: count/scale, 16 positions+radius, 16 colours; sun dir, colour */
+    bd.ByteWidth = 16 + 32 * 16 + 32 + 64;   /* dynamic lights: count/scale, 16 positions+radius, 16 colours; sun dir, colour; fog */
     if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cbdl))) return 0;
     bd.ByteWidth = 16;
     ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cb_tm);
@@ -4138,10 +4187,12 @@ static int mark_sky_bsps(RenderContext *rc, const uint8_t *sd, const float *camp
 #define MAX_DLIGHTS 16
 static float g_dl_scale = 1.0f;   /* cvar avp2m_dlscale x100 */
 static int g_world_sun = 1;       /* cvar avp2m_worldsun */
-static void write_dlights(const float *campos, int enable)
+static void write_dlights_f(const float *campos, int enable, int fog);
+static void write_dlights(const float *campos, int enable) { write_dlights_f(campos, enable, enable); }
+static void write_dlights_f(const float *campos, int enable, int fog)
 {
     D3D11_MAPPED_SUBRESOURCE map;
-    float buf[4 + 8 * MAX_DLIGHTS + 8];
+    float buf[4 + 8 * MAX_DLIGHTS + 8 + 16];
     float dd[MAX_DLIGHTS];
     uint32_t i, n = 0;
     static int dlog;
@@ -4203,6 +4254,13 @@ logged_dl:;
             sd[0] = -d[0]; sd[1] = -d[1]; sd[2] = -d[2];
             sd[4] = c[0] / 255.0f; sd[5] = c[1] / 255.0f; sd[6] = c[2] / 255.0f; sd[7] = 1;
         }
+    }
+    if (fog && g_fog_on) {   /* the level's fog, from the console variables the game sets */
+        float *fb = buf + 4 + 8 * MAX_DLIGHTS + 8;
+        fb[0] = g_fog[0] / 255.0f; fb[1] = g_fog[1] / 255.0f; fb[2] = g_fog[2] / 255.0f; fb[3] = 1;
+        fb[4] = g_fog[3]; fb[5] = g_fog[4]; fb[6] = g_fog[5]; fb[7] = g_fog[6];
+        fb[8] = g_fog[7]; fb[9] = g_fog[8]; fb[10] = g_fog[9]; fb[11] = g_fog[10];
+        fb[12] = g_fog[11] != 0 ? 255.0f / g_fog[11] : 0; fb[13] = campos[0]; fb[14] = campos[1]; fb[15] = campos[2];
     }
     if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_cbdl, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) {
         memcpy(map.pData, buf, sizeof buf);
@@ -4473,6 +4531,7 @@ static void render_world(const uint8_t *sd)
         ID3D11DeviceContext_VSSetConstantBuffers(g_ctx, 0, 2, cbs);
     }
     set_world_rows(NULL);
+    read_fog();
     if (rc) update_world_models(rc);
     if (rc) update_light_anims(rc);
     ID3D11DeviceContext_PSSetShader(g_ctx, g_ps3d, NULL, 0);
@@ -4627,7 +4686,7 @@ static void render_world(const uint8_t *sd)
     }
 
     set_world_rows(NULL);
-    write_dlights(pos, 0);   /* models are lit on the CPU */
+    write_dlights_f(pos, 0, 1);   /* models are lit on the CPU; fog stays on */
     draw_models(pos, r, u, f);
     draw_sprites(pos, r, u, f);
 
