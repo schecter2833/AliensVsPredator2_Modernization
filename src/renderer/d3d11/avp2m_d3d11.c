@@ -175,6 +175,7 @@ static RTexture *g_textures;
 static int g_gen_mips = 1;   /* cvar avp2m_genmips: complete short mip chains of 32-bit textures */
 static int g_twin_cull = 1;
 static int g_atest_skipfull = 1;
+static int g_t32;                 /* engine console variable 32BitTextures, read on the main thread (Init, level load) */
 static int g_world_atest = 1;     /* cvar avp2m_worldatest: alpha-test only chromakey world models, like stock (0: old rule) */
 static int g_mdl_atest = 1;       /* cvar avp2m_mdlatest: alpha-test only chromakey models, like stock (0: every solid model) */
 static int g_fullbright = 1;
@@ -1236,9 +1237,7 @@ static RTexture *create_texture(void *shared)
     {   /* stock's format choice (avp2src d3d_CreateRTexture, modern mr_texture.cpp): S3TC keeps its alpha; a
            32-bit texture keeps it only when its flags ask for 4444, 5551 or fullbright, or with 32BitTextures
            (except "prefer 16-bit"); every other texture becomes 565, opaque whatever its file's alpha says */
-        const char *tb = cvar_string("32BitTextures");
-        int t32 = tb && *tb ? atoi(tb) != 0 : 0;
-        rt->has_alpha = fmt != 3 || (rt->dtxflags & (0x80 | 0x100 | 1)) || (t32 && !(rt->dtxflags & 2));
+        rt->has_alpha = fmt != 3 || (rt->dtxflags & (0x80 | 0x100 | 1)) || (g_t32 && !(rt->dtxflags & 2));
     }
     {   /* diagnostics: how much of mip 0 does ALPHAFUNC GREATER aref remove? */
         const uint8_t *d0 = (const uint8_t *)init[0].pSysMem;
@@ -2014,6 +2013,7 @@ static void build_world(RenderContext *rc)
     g_vc_sat = cvar_int("avp2m_vcsat", -1);
     g_atest_skipfull = cvar_int("avp2m_atestskip", 1);
     g_world_atest = cvar_int("avp2m_worldatest", 1);
+    g_t32 = cvar_int("32BitTextures", 0) != 0;
     g_mdl_atest = cvar_int("avp2m_mdlatest", 1);
     g_fullbright = cvar_int("avp2m_fullbright", 1);
     g_wt_obj = cvar_int("avp2m_wtobj", 1);
@@ -4729,6 +4729,7 @@ static int __cdecl r_init(RenderInit *init)
     g_widescreen = cvar_int("avp2m_widescreen", 1) != 0;
     g_hud_edges = cvar_int("avp2m_hudedges", 1) != 0;
     g_lmscale = (float)cvar_int("avp2m_lmscale", 100) / 100.0f;
+    g_t32 = cvar_int("32BitTextures", 0) != 0;
     {
         const char *sat = cvar_string("Saturate");
         int on = sat && atof(sat) != 0;
