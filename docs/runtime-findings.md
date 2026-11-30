@@ -455,3 +455,21 @@ animations. The renderer never reads the engine's bytes directly, so a VisBSP
 copy with no lightmap and no light references gets a borrowed lightmap or
 fixed grey. The probe now logs the raw bytes ("probe raw"), and
 `avp2m_visbsplm 2` draws VisBSP copies with them.
+
+## Vertex-lit world surfaces (from the avp2src reconstruction)
+
+The avp2src project (github.com/nolffan/avp2src) rebuilds the Primal Hunt
+engine and d3d.ren from source. Two things from it the renderer was missing:
+- The level loader (server worldbsp.cpp) reads an RGB colour for every
+  polygon vertex from the DAT and stores it at vertex +0x14..+0x16 (B,G,R).
+  Stock draws a polygon without a lightmap with those colours; light
+  animations only overwrite them when an animation marks the polygon dirty.
+  The renderer drew such polygons fixed grey (0x808080) when they had no
+  light animation. It now uses the level's colours (`avp2m_rawvc 1`).
+- Stock fills gouraud vertices through g_GammaTable (AVP2 0x1002329f), whose
+  ramps are built with the global light x2 when `Saturate` is on and clamp
+  each vertex at 255 (ph/d3d_draw.cpp). Lightmapped polygons use the
+  undoubled g_LightTable for their base pass, and the lightmap stage doubles
+  instead. The renderer doubled only lightmaps, so vertex-lit surfaces were
+  half as bright as stock. They are now doubled per vertex too
+  (`avp2m_vcsat`).

@@ -77,6 +77,8 @@ Console variables:
 | `avp2m_wmpose` | 1 | Place moved lifts and doors from their object position and rotation (the engine leaves the +0x1F8 transform at identity) |
 | `avp2m_hiverts` | 1 | Draw world polygons with their render vertex count (+0x56, includes T-junction fix vertices) like stock. 0: the simplified count (+0x54) |
 | `avp2m_saturate` | -1 | Lightmap doubling. -1 follows the engine's `Saturate` console variable (stock: 2 x lightmap x texture when on, the AVP2 default); 0 off, 1 on |
+| `avp2m_rawvc` | 1 | Polygons with no lightmap and no light animation use the vertex colours stored in the level, as stock does. 0: the old fixed grey |
+| `avp2m_vcsat` | -1 | Vertex-lit world colours are doubled when `Saturate` is on, as stock's gouraud ramps are (-1 follows `Saturate`, 0/1 force) |
 | `avp2m_visbsplm` | 1 | VisBSP copies borrow the main-world surface's lightmap. 0 (test): draw them unlit at full texture brightness, as stock draws a surface without lightmap data. 2 (test): use the engine's own vertex colours (vertex +0x14), as stock 0x1002329f does |
 | `avp2m_diag` | 0 | Per-frame traces: the a_open dropship and the `final_pad` lift (diagnostics) |
 | `avp2m_solo` | (empty) | Draw only world BSPs whose name starts with this (diagnostics) |

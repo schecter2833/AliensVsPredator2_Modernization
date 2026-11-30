@@ -1513,6 +1513,21 @@ static uint32_t pow2_at_least(uint32_t n) { uint32_t c = 1024; while (c < n) c *
 static int g_diag;               /* cvar avp2m_diag: per-frame traces (a_open dropship and lift) */
 static int g_squarepx = 1;       /* cvar avp2m_squarepx (refreshed twice a second) */
 static int g_mdl_nodepth;        /* cvar avp2m_mdlnodepth (diagnostics) */
+static int g_raw_vc = 1;          /* cvar avp2m_rawvc: polygons with no lightmap and no light animation use the
+                                     engine's vertex colours (loaded from the level, vertex +0x14 B,G,R) like stock */
+static int g_vc_sat = -1;         /* cvar avp2m_vcsat: -1 follows Saturate (stock's gouraud ramps double then), 0/1 force */
+/* stock gouraud colour ramp (avp2src ph/d3d_draw.cpp BUILD_RAMP on g_GammaTable*): x2 with Saturate, clamped per vertex */
+static uint32_t gv_ramp(uint32_t c)
+{
+    int dbl = g_vc_sat < 0 ? g_lm_sat > 1.5f : g_vc_sat;
+    uint32_t r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+    if (!dbl) return c;
+    r *= 2; g *= 2; b *= 2;
+    if (r > 255) r = 255;
+    if (g > 255) g = 255;
+    if (b > 255) b = 255;
+    return (c & 0xFF000000u) | (r << 16) | (g << 8) | b;
+}
 static int g_visbsp_lm = 1;      /* cvar avp2m_visbsplm: VisBSP copies borrow the main-world lightmap (0: drawn unlit) */
 static int g_poly_hiverts = 1;   /* cvar avp2m_hiverts: render vertex count (+0x56) like stock */
 /* A world polygon's vertices, as the stock renderer reads them (0x100147b0): the list at +0x50 goes with the
@@ -1931,7 +1946,7 @@ static void build_world(RenderContext *rc)
         const char *pn = cvar_string("avp2m_probebsp");
         if (pn) { strncpy(probe_name, pn, sizeof probe_name - 1); }
     }
-    uint32_t nbsp, b, total_polys = 0, skipped = 0, hidden = 0, untextured = 0, visdup = 0, visdraw = 0, viscov = 0, visborrow = 0, vistexdiff = 0, flatuv[3] = { 0, 0, 0 };
+    uint32_t nbsp, b, total_polys = 0, skipped = 0, hidden = 0, untextured = 0, visdup = 0, visdraw = 0, viscov = 0, visborrow = 0, vistexdiff = 0, rawvc = 0, flatuv[3] = { 0, 0, 0 };
     int draw_untextured = cvar_int("avp2m_untextured", 0);   /* 1: draw texture-less surfaces white */
     g_shadow_lm = cvar_int("avp2m_shadowlm", 3);
     g_world_trans = cvar_int("avp2m_worldtrans", 1);
@@ -1942,6 +1957,8 @@ static void build_world(RenderContext *rc)
     g_wm_pose = cvar_int("avp2m_wmpose", 1);
     g_poly_hiverts = cvar_int("avp2m_hiverts", 1);
     g_visbsp_lm = cvar_int("avp2m_visbsplm", 1);
+    g_raw_vc = cvar_int("avp2m_rawvc", 1);
+    g_vc_sat = cvar_int("avp2m_vcsat", -1);
     g_atest_skipfull = cvar_int("avp2m_atestskip", 1);
     {   /* LightSaturate is the stock renderer's own console variable; same name, same default */
         const char *ls = cvar_string("LightSaturate");
@@ -2266,6 +2283,17 @@ static void build_world(RenderContext *rc)
             /* Vertex colour stream: alpha 1 = lightmapped (colour unused); otherwise the
              * gouraud light from the light animations, or mid grey if there is none. */
             if (lmpage < 0 && !have_vc && (have_vc = lm_vertex_colors(world, poly, nv, vcols)) != 0) gouraud++;
+            if (lmpage < 0 && !have_vc && !unlit_full && g_raw_vc && RD32(poly, 0x10) == 0) {
+                /* no lightmap, no light animation: stock draws the colours the level gave each vertex */
+                uint32_t q;
+                for (q = 0; q < nv && q < 128; q++) {
+                    const uint8_t *vr = vlist + q * 0x18;
+                    vcols[q] = ((uint32_t)vr[0x16] << 16) | ((uint32_t)vr[0x15] << 8) | vr[0x14];
+                }
+                have_vc = 1;
+                rawvc++;
+            }
+            if (have_vc) { uint32_t q; for (q = 0; q < nv && q < 128; q++) vcols[q] = gv_ramp(vcols[q]); }
             if (probe_this && nprobe < 3000) {
                 const uint8_t *refs2 = RDPTR(poly, 0x0C);
                 uint32_t nref2 = RD32(poly, 0x10);
@@ -2469,7 +2497,8 @@ static void build_world(RenderContext *rc)
     rlog("world: %lu lightmapped polygons on %d atlas pages (%lu without lightmap data), lmscale %d%%, mean texel %d",
          (unsigned long)lit, rc->nlmpages, (unsigned long)lmfail, (int)(g_lmscale * 100),
          lit ? (int)(lmsum / lit) : -1);
-    rlog("world: %lu gouraud-lit polygons from light animations", (unsigned long)gouraud);
+    rlog("world: %lu gouraud-lit polygons from light animations, %lu from level vertex colours (avp2m_rawvc %d), vertex light x%d",
+         (unsigned long)gouraud, (unsigned long)rawvc, g_raw_vc, gv_ramp(0x80) == 0x80 ? 1 : 2);
     {
         uint32_t ntex = 0;
         for (RTexture *t = g_textures; t; t = t->next) ntex++;
@@ -4122,6 +4151,7 @@ static void update_light_anims(RenderContext *rc)
             for (i = 0; i < rc->ndgv; i++) {
                 const struct DynGV *g = &rc->dgv[i];
                 if (!lm_vertex_colors(world, g->poly, g->nv, cols + g->first)) memset(cols + g->first, 0, g->nv * 4);
+                else { uint32_t q; for (q = 0; q < g->nv; q++) cols[g->first + q] = gv_ramp(cols[g->first + q]); }
             }
             for (i = 0; i < rc->ndvert; i++) rc->vcol[rc->dvert[i].vcol] = cols[rc->dvert[i].col];
             if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)rc->cvb, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) {
