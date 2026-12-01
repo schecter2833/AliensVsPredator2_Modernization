@@ -13,5 +13,7 @@ void avp2m_cursor_hooks_init(cursor_log_fn log, cursor_map_fn map, void *user);
 int avp2m_hook_cursor_apis(void);
 /* 1 when the game has a cursor shown (menus), 0 in gameplay. */
 int avp2m_game_cursor_visible(void);
+/* 1 once the game has called ShowCursor (its menus are up); before that it only recentres the cursor. */
+int avp2m_game_cursor_started(void);
 
 #endif

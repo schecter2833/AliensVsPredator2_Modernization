@@ -200,3 +200,8 @@ int avp2m_game_cursor_visible(void)
 {
     return g_show_count >= 0 && g_last_cursor != 0;
 }
+
+int avp2m_game_cursor_started(void)
+{
+    return g_ncalls[2] > 0;
+}

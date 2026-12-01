@@ -191,6 +191,7 @@ static int g_light_add_poly = 1;  /* engine console variable LightAddPoly (stock
 static float g_hor_factor = 1.0f;       /* Hor+ widening of the current scene (target width / 4:3 width) */
 static int g_wide_overlays = 1;         /* cvar avp2m_wideoverlay: full-view camera overlays cover the wide screen */
 static int g_light_flags = 1;     /* cvar avp2m_lightflags: lights obey FLAG_ONLYLIGHTWORLD / FLAG_ONLYLIGHTOBJECTS */
+static int g_burst_dump;          /* set when a burst starts: the next frame logs every visible object */
 static int g_vision = 1;          /* cvar avp2m_vision: follow the vision-mode console variables InvertHack and LMFullBright */
 static int g_lm_fullbright;       /* engine console variable LMFullBright (alien Hunting vision): world drawn at texture brightness */
 static int g_invert_hack;         /* engine console variable InvertHack (alien Hunting vision): the scene is inverted at the end */
@@ -3085,6 +3086,16 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         const float *nodes;
         uint32_t nnodes, npieces, pi, hidden;
         float om[12];
+        if (g_burst_dump && readable(o, 0x200) && o[OBJ_TYPE] == 1) {
+            const uint8_t *mm = obj_model(o);
+            const float *pp = (const float *)(o + OBJ_POS);
+            rlog("burst model %p at %d,%d,%d flags %08lx flags2 %08lx rgba %d,%d,%d,%d model %p nodes %lu pieces %lu hidden %08lx%s",
+                 (void *)o, (int)pp[0], (int)pp[1], (int)pp[2], (unsigned long)RD32(o, OBJ_FLAGS), (unsigned long)RD32(o, OBJ_FLAGS2),
+                 o[0x94], o[0x95], o[0x96], o[0x97], (const void *)mm,
+                 readable(mm, 0x80) ? (unsigned long)RD32(mm, 0x2C) : 0ul, readable(mm, 0x80) ? (unsigned long)RD32(mm, 0x3C) : 0ul,
+                 readable(o, 0x264) ? (unsigned long)RD32(o, g_model_off == 0x1FC ? 0x260 : 0x24C) : 0ul,
+                 o[0x97] == 0 ? " (alpha 0: skipped)" : "");
+        }
         if (o[OBJ_TYPE] != 1 || !readable(o, 0x200) || o[0x97] == 0) continue;
         m = obj_model(o);
         if (!readable(m, 0x80)) continue;
@@ -4799,9 +4810,9 @@ static void render_world(const uint8_t *sd)
         float skypos[3], sr[3], su[3], sf[3];
         int pass, nsky = mark_sky_bsps(rc, sd, pos, skypos);
         static int sky_logged;
-        if (sky_logged < 2) {
+        if (sky_logged < 2 || g_burst_dump) {
             rlog("sky: %d sky BSPs, sky camera %d,%d,%d", nsky, (int)skypos[0], (int)skypos[1], (int)skypos[2]);
-            if (sky_logged == 0) {   /* diagnostics: what the sky pass has to draw */
+            if (sky_logged == 0 || g_burst_dump) {   /* diagnostics: what the sky pass has to draw */
                 const uint8_t *list = RDPTR(sd, SD_SKY_OBJS);
                 uint32_t n = RD32(sd, SD_SKY_COUNT), i, ty[16];
                 const float *bmin = (const float *)(sd + SD_SKY_MIN);
@@ -4811,6 +4822,10 @@ static void render_world(const uint8_t *sd)
                         const uint8_t *o = RDPTR(list, i * 4);
                         if (readable(o, 0x200)) {
                             ty[o[OBJ_TYPE] & 15]++;
+                            if (o[OBJ_TYPE] == 2 && g_burst_dump && i < 40)
+                                rlog("  sky world model %p flags %08lx flags2 %08lx rgba %d,%d,%d,%d pos %d,%d,%d", (const void *)o,
+                                     (unsigned long)RD32(o, OBJ_FLAGS), (unsigned long)RD32(o, OBJ_FLAGS2), o[0x94], o[0x95], o[0x96], o[0x97],
+                                     (int)((const float *)(o + OBJ_POS))[0], (int)((const float *)(o + OBJ_POS))[1], (int)((const float *)(o + OBJ_POS))[2]);
                             if (o[OBJ_TYPE] != 2 && i < 40)
                                 rlog("  sky obj %p type %d flags %08lx pos %d,%d,%d", (const void *)o, o[OBJ_TYPE],
                                      (unsigned long)RD32(o, OBJ_FLAGS), (int)((const float *)(o + OBJ_POS))[0],
@@ -4936,6 +4951,7 @@ static void render_world(const uint8_t *sd)
     set_world_rows(NULL);
     write_dlights_f(pos, 0, 1);   /* models are lit on the CPU; fog stays on */
     draw_models(pos, r, u, f);
+    g_burst_dump = 0;
     draw_sprites(pos, r, u, f);
 
     if (g_invert_hack && g_blend_invert && rc) {
@@ -5962,7 +5978,16 @@ static void present_frame(void)
             lastcfg = now;
         }
         if (key > 0 && key < 256 && g_hwnd && GetForegroundWindow() == g_hwnd && (GetAsyncKeyState(key) & 0x8000)) {
-            if (!held) { held = 1; burstno++; rlog("burst %d started", burstno); lastb = now - (DWORD)ms; }
+            if (!held) {
+                uint32_t q, cnt[16];
+                held = 1; burstno++; rlog("burst %d started", burstno); lastb = now - (DWORD)ms;
+                memset(cnt, 0, sizeof cnt);
+                for (q = 0; q < g_nvis_objs; q++) if (readable(g_vis_objs[q], 0xC0)) cnt[g_vis_objs[q][OBJ_TYPE] & 15]++;
+                rlog("burst objects: %lu visible: models %lu world models %lu sprites %lu lights %lu particles %lu polygrids %lu lines %lu canvases %lu",
+                     (unsigned long)g_nvis_objs, (unsigned long)cnt[1], (unsigned long)cnt[2], (unsigned long)cnt[3], (unsigned long)cnt[4],
+                     (unsigned long)cnt[6], (unsigned long)cnt[7], (unsigned long)cnt[8], (unsigned long)cnt[10]);
+                g_burst_dump = 1;
+            }
             if (nb < maxb && now - lastb >= (DWORD)ms) {
                 char path[96];
                 CreateDirectoryA("avp2m_burst", NULL);
@@ -6078,6 +6103,12 @@ static LRESULT mouse_proc(int k, HWND h, UINT m, WPARAM w, LPARAM l)
             nlog++;
             rlog("mouse: msg %04x at %d,%d -> game %d,%d", m, (short)LOWORD(l0), (short)HIWORD(l0), (short)LOWORD(l), (short)HIWORD(l));
         }
+    }
+    if (outer && m == WM_SETCURSOR && h == g_hwnd && LOWORD(l) == HTCLIENT && !avp2m_game_cursor_started()) {
+        /* splash screen and intro movies: the engine recentres the cursor every frame and the game has not
+           shown a cursor yet; stock's exclusive fullscreen shows none, so hide the arrow stuck in the middle */
+        SetCursor(NULL);
+        return TRUE;
     }
     g_mouse_in++;
     r = CallWindowProcA(g_mouse_old[k], h, m, w, l);
@@ -6276,6 +6307,22 @@ static void __cdecl r_blit_to_screen(BlitRequest *req)
 
     sr = req->src;
     dr = req->dst;
+    {   /* the launch splash (Interface\\splash.pcx, 640x480) is scaled over the whole screen before the game
+           shows its menus: keep its 4:3 shape on a wide screen instead of stretching it */
+        static LTRect pb;
+        long sw = sr->right - sr->left, sh = sr->bottom - sr->top;
+        if (cvar_int("avp2m_pillarsplash", 1) && !avp2m_game_cursor_started() && sw > 0 && sh > 0 &&
+            dr->left == 0 && dr->top == 0 && dr->right == (long)g_w && dr->bottom == (long)g_h &&
+            (float)sw / (float)sh < 1.4f && (float)g_w / (float)g_h > (float)sw / (float)sh + 0.05f) {
+            long w = (long)((float)g_h * (float)sw / (float)sh + 0.5f);
+            pb.left = ((long)g_w - w) / 2; pb.right = pb.left + w; pb.top = 0; pb.bottom = (long)g_h;
+            dr = &pb;
+            if (g_white_srv && !(g_hud_frame && g_nhud < MAX_HUD_QUADS)) {   /* black bars, whatever was on screen */
+                push_quad(g_white_srv, OPT2D_SOLID, 0, 0, (float)pb.left, (float)g_h, 0, 0, 1, 1, 0xFF000000u);
+                push_quad(g_white_srv, OPT2D_SOLID, (float)pb.right, 0, (float)g_w, (float)g_h, 0, 0, 1, 1, 0xFF000000u);
+            }
+        }
+    }
     u0 = (float)sr->left / (float)s->w;
     v0 = (float)sr->top / (float)s->h;
     u1 = (float)sr->right / (float)s->w;
