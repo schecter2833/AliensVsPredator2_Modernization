@@ -126,6 +126,19 @@ def check_cshell(game, ex, cs):
            c[5:18] == bytes.fromhex('99b90a000000f7f94283fa010f'), hex(b + spark))
 
 
+def check_object(game, ex, ob):
+    h = src('host_safety.c')
+    m = re.search(r'k_host\[2\]\s*=\s*\{(.*?)\n\};', h, re.S)
+    rows = re.findall(r'\{\s*(0x[0-9A-Fa-f]+),.*?\{(.*?)\},\s*(0x[0-9A-Fa-f]+)\s*\}', m.group(1), re.S)
+    vt, slots, lts = rows[ex]
+    vt = int(vt, 16); slots = [int(x, 16) for x in re.findall(r'0x[0-9A-Fa-f]+', slots)]
+    got = [ob.u32(ob.base + vt + 4 * i) for i in range(16)]
+    report(game, 'host safety: CGameServerShell vtable (16 slots)', got == [ob.base + x for x in slots], hex(ob.base + vt))
+    # g_pLTServer is what the console-command handler loads (mov ecx, [g_pLTServer])
+    pat = b'\x8b\x54\x24\x08\x56\x57\x8b\xf9\x8b\x0d' + struct.pack('<I', ob.base + int(lts, 16))
+    report(game, 'host safety: g_pLTServer (console-command handler)', ob.img.find(pat) >= 0, hex(ob.base + int(lts, 16)))
+
+
 def find(folder, *names):
     for n in names:
         for f in os.listdir(folder):
@@ -150,6 +163,11 @@ def main():
             check_engine(game, ex, Image(exe))
         else:
             report(game, 'lithtech.exe found', False, folder)
+        ob = find(folder, 'object.lto')
+        if ob:
+            check_object(game, ex, Image(ob))
+        else:
+            print('  skip object.lto: not in the folder (it is inside AVP2DLL.REZ / the Primal Hunt .rez)')
         cs = cshell or find(folder, 'cshell.dll')
         if cs:
             check_cshell(game, ex, Image(cs))

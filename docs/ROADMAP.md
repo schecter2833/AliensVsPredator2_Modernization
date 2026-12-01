@@ -105,7 +105,7 @@ An injected DLL that patches `lithtech.exe` at runtime. The files on disk are ne
 
 ### Retail bugs (from avp2src's list, see [retail-bugs-triage.md](retail-bugs-triage.md))
 - [ ] Server browser: cut server names and texts to their buffers (a malicious server can run code on anyone who opens the list); check the community Master Server Patch first
-- [ ] Listen-server safety: only the host runs console commands and triggers; kick clients the server refused; terminate client names
+- [x] Listen-server safety: only the host runs console commands and triggers; kick clients the server refused; terminate client names (`avp2m_hostsafety`, being tested; dedicated servers still to do)
 - [ ] Predator vision with the sky off: check our renderer doesn't show an old frame through sky openings
 - [ ] Primal Hunt one-instruction gameplay fixes (turret recoil, cloaked weapon alpha, fog volume colour, tentacle states, carried turrets)
 
