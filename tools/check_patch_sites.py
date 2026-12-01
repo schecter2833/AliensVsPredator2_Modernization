@@ -139,6 +139,16 @@ def check_object(game, ex, ob):
     report(game, 'host safety: g_pLTServer (console-command handler)', ob.img.find(pat) >= 0, hex(ob.base + int(lts, 16)))
 
 
+def check_ph_fixes(game, modname, img):
+    rows = re.findall(r'\{\s*MOD_(CSHELL|OBJECT),\s*(0x[0-9A-Fa-f]+),\s*"([0-9a-f]+)",\s*(\d+),\s*"([0-9a-f]+)",\s*"(\w+)"\s*\}',
+                      src('ph_fixes.c'))
+    for mod, rva, window, at, patch, what in rows:
+        if mod != modname:
+            continue
+        va = img.base + int(rva, 16)
+        report(game, 'Primal Hunt fix: %s' % what, img.at(va, len(window) // 2) == bytes.fromhex(window), hex(va))
+
+
 def find(folder, *names):
     for n in names:
         for f in os.listdir(folder):
@@ -165,12 +175,18 @@ def main():
             report(game, 'lithtech.exe found', False, folder)
         ob = find(folder, 'object.lto')
         if ob:
-            check_object(game, ex, Image(ob))
+            ob = Image(ob)
+            check_object(game, ex, ob)
+            if ex == 1:
+                check_ph_fixes(game, 'OBJECT', ob)
         else:
             print('  skip object.lto: not in the folder (it is inside AVP2DLL.REZ / the Primal Hunt .rez)')
         cs = cshell or find(folder, 'cshell.dll')
         if cs:
-            check_cshell(game, ex, Image(cs))
+            cs = Image(cs)
+            check_cshell(game, ex, cs)
+            if ex == 1:
+                check_ph_fixes(game, 'CSHELL', cs)
         else:
             print('  skip cshell.dll: not in the folder (it is inside AVP2DLL.REZ; extract it or pass --%s-cshell)'
                   % ('avp2' if ex == 0 else 'ph'))

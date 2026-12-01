@@ -33,6 +33,7 @@ add_library(avp2m_d3d11 SHARED
   src/compat/movement_fix.c
   src/compat/mouse_fix.c
   src/compat/host_safety.c
+  src/compat/ph_fixes.c
   src/renderer/d3d11/avp2m_d3d11.def)
 set_target_properties(avp2m_d3d11 PROPERTIES PREFIX "" SUFFIX ".ren")
 target_link_libraries(avp2m_d3d11 PRIVATE d3d11 dxgi dxguid user32 kernel32)

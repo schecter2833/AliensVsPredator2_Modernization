@@ -45,12 +45,12 @@ need its own loader, or Phase 4.
 | The turret recoil pushes the first-person weapon off by 0.95 on every axis | PH CShell `CameraMgrFX_RecoilUpdate` (0x10069E80) | `+=` → `*=`, one instruction |
 | The cloaked weapon's alpha floor writes the red channel | PH CShell `CWeaponModel::UpdateWeaponModel` (0x100B46C2) | Store to alpha, a few bytes |
 | A fading fog volume takes its blue for its red | PH Object.lto `VolumetricFog::OnUpdate` (0x1015B9E0) | One operand |
-| A tentacle's attack and burrow updates are swapped | PH Object.lto `CTentacle::OnUpdate` (0x10156790) | Swap two jump targets |
+| A tentacle's attack and burrow updates are swapped | PH Object.lto `CTentacle::OnUpdate` (0x10156790) | **Not in our file.** Its jump table already sends state 3 to the burrow-timer update and state 4 to the attack-timer update |
 | Losing a carried turret drops the player's last one too | PH Object.lto `CPlayerObj::RemoveTurret` (0x10116AC0) | Loop bound |
 | Setting a model's animation time on the server is not sent to clients | the engine's server model interface | Engine (Phase 4) |
 | A folder's page change re-selects with the cursor's screen point | CShell menus | Small. Our menu zoom maps the cursor, so check whether it still shows. |
 
-The Primal Hunt gameplay ones are single instructions, so they're cheap patches with clear before/after tests.
+The Primal Hunt gameplay ones are single instructions, so they're cheap patches with clear before/after tests. Done as `avp2m_phfixes` (src/compat/ph_fixes.c): recoil, cloak, fog, turrets.
 
 ## 3. Not ours to fix, or not worth it
 
