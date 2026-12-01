@@ -59,6 +59,12 @@ The 3D world now matches the original renderer. We checked it against screenshot
 - `avp2m_browsersafety 1`: the server list cuts each server's texts (name, map, players) to 80 characters, so a server with a giant name can no longer crash or take over your game when you open the list.
 - `avp2m_pvs 1`: draw only the level surfaces the level's own visibility reaches, as the original does (AVP2 and Primal Hunt). Tell us if any wall goes missing.
 
+### AVP2's campaigns inside Primal Hunt (experimental)
+
+- With Primal Hunt, the launcher can start one game with all six campaigns: Primal Hunt's Corporate, Predator and Predalien, and beside them AVP2's Marine, Predator and Alien, each with its own menu model and chapter list. Tick **AVP2 campaigns in the Primal Hunt menu (one game)**; it needs your AVP2 folder set in the launcher.
+- When you press Play, the launcher builds an `avp2m_merge` folder from your own two installs: the combined mission list, and AVP2's drone as the AVP2 Alien menu model. Nothing from either game ships with this project.
+- Primal Hunt's own campaigns, missions and saves are unchanged. Untick the option to play Primal Hunt on its own.
+
 ### For bug reports
 
 - Hold F11 in game to save a burst of screenshots to `avp2m_burst\`. The burst also writes diagnostics to `avp2m_d3d11.log`: the visible objects, the sky layers, and the surfaces along the view at a few points of the screen.
@@ -67,3 +73,5 @@ The 3D world now matches the original renderer. We checked it against screenshot
 
 - At 21:9 the weapon and hands can show their edges at the sides. Try `avp2m_vmfov` and tell us which value looks right.
 - Zoom scopes may look stretched sideways on wide screens; try `avp2m_scope43 1` for the rail gun. Aim is not affected.
+- AVP2 with the community `AVP2P5.REZ`: the movement fix (`avp2m_movefix`) and the safer server list (`avp2m_browsersafety`) do not apply yet, because that file carries a different build of the game code. They switch themselves off and say so in `avp2m_d3d11.log`; everything else works. Primal Hunt is not affected.
+- The unified game's menu patch is matched to Primal Hunt's 1.0.9.x game code; on another build it switches itself off and the menu shows Primal Hunt's three campaigns only.
