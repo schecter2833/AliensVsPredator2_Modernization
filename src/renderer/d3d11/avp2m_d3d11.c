@@ -192,6 +192,8 @@ static float g_hor_factor = 1.0f;       /* Hor+ widening of the current scene (t
 static int g_wide_overlays = 1;         /* cvar avp2m_wideoverlay: full-view camera overlays cover the wide screen */
 static int g_light_flags = 1;     /* cvar avp2m_lightflags: lights obey FLAG_ONLYLIGHTWORLD / FLAG_ONLYLIGHTOBJECTS */
 static int g_splash_frame;        /* this frame drew the launch splash over the whole screen: no menu zoom */
+static int g_sky_step = -1;       /* avp2m_skydiag: during a burst, each image shows one sky object */
+static int g_sky_drawn = -2;      /* the sky object the last frame showed alone (-1: all) */
 static int g_burst_dump;          /* set when a burst starts: the next frame logs every visible object */
 static int g_vision = 1;          /* cvar avp2m_vision: follow the vision-mode console variables InvertHack and LMFullBright */
 static int g_lm_fullbright;       /* engine console variable LMFullBright (alien Hunting vision): world drawn at texture brightness */
@@ -4840,9 +4842,15 @@ static void render_world(const uint8_t *sd)
                         if (readable(o, 0x200)) {
                             ty[o[OBJ_TYPE] & 15]++;
                             if (o[OBJ_TYPE] == 2 && g_burst_dump && i < 40)
+                            {
+                                uint32_t bq; int sb = -1;
+                                for (bq = 0; bq < rc->nbsps; bq++) if (rc->bsps[bq] == RDPTR(o, WM_BSP)) { sb = (int)bq; break; }
+                                rlog("  sky object %lu: bsp %d first-surface translucent %d additive %d", (unsigned long)i, sb,
+                                     sb >= 0 ? (rc->wmadd[sb] >> 1) & 1 : -1, sb >= 0 ? rc->wmadd[sb] & 1 : -1);
                                 rlog("  sky world model %p flags %08lx flags2 %08lx rgba %d,%d,%d,%d pos %d,%d,%d", (const void *)o,
                                      (unsigned long)RD32(o, OBJ_FLAGS), (unsigned long)RD32(o, OBJ_FLAGS2), o[0x94], o[0x95], o[0x96], o[0x97],
                                      (int)((const float *)(o + OBJ_POS))[0], (int)((const float *)(o + OBJ_POS))[1], (int)((const float *)(o + OBJ_POS))[2]);
+                            }
                             if (o[OBJ_TYPE] != 2 && i < 40)
                                 rlog("  sky obj %p type %d flags %08lx pos %d,%d,%d", (const void *)o, o[OBJ_TYPE],
                                      (unsigned long)RD32(o, OBJ_FLAGS), (int)((const float *)(o + OBJ_POS))[0],
@@ -4890,8 +4898,10 @@ static void render_world(const uint8_t *sd)
         }
         if (nso > 254) nso = 254;
         if (!readable(list, nso * 4)) nso = 0;
+        g_sky_drawn = (g_sky_step >= 0 && (uint32_t)g_sky_step < nso) ? g_sky_step : -1;
         for (so = 0; so < nso; so++) {
             const uint8_t *o = RDPTR(list, so * 4);
+            if (g_sky_drawn >= 0 && (int)so != g_sky_drawn) continue;
             float tint[4], fl[4] = { 0, 0, 0, 0 };
             int mode = -1;   /* 0 solid, 1 alpha, 2 additive */
             if (!readable(o, 0x200) || o[OBJ_TYPE] != 2 || !(RD32(o, OBJ_FLAGS) & 1)) continue;
@@ -6064,17 +6074,26 @@ static void present_frame(void)
                      (unsigned long)g_nvis_objs, (unsigned long)cnt[1], (unsigned long)cnt[2], (unsigned long)cnt[3], (unsigned long)cnt[4],
                      (unsigned long)cnt[6], (unsigned long)cnt[7], (unsigned long)cnt[8], (unsigned long)cnt[10]);
                 g_burst_dump = 1;
+                g_sky_step = cvar_int("avp2m_skydiag", 0) ? 0 : -1;
             }
             if (nb < maxb && now - lastb >= (DWORD)ms) {
                 char path[96];
                 CreateDirectoryA("avp2m_burst", NULL);
                 sprintf(path, "avp2m_burst\\b%02d_%04d.bmp", burstno % 100, nb);
-                if (save_texture_bmp(g_rt_tex, path)) rlog("burst screenshot %s", path);
+                if (save_texture_bmp(g_rt_tex, path)) {
+                    rlog("burst screenshot %s", path);
+                    if (g_sky_step >= 0) {
+                        if (g_sky_drawn >= 0) rlog("sky diag: this image shows sky object %d alone", g_sky_drawn);
+                        else rlog("sky diag: this image shows the whole sky");
+                        g_sky_step++;
+                    }
+                }
                 nb++;
                 lastb = now;
             }
         } else if (held) {
             held = 0;
+            g_sky_step = -1;
             rlog("burst %d stopped (%d images so far)", burstno, nb);
         }
     }
