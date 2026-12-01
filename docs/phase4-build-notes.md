@@ -1,67 +1,97 @@
-# Phase 4: building the engine from AVP2-Reconstructed (first probe)
+# Phase 4: building the engine from AVP2-Reconstructed
 
 Goal: our own `lithtech.exe`, built from the AVP2-Reconstructed source, so engine fixes become source changes
-instead of in-memory patches. This note records how far we got without Visual C++ 6 (2026-12-01).
+instead of in-memory patches. This records how far we got without the user's PC (2026-12-01).
 
-## What AVP2-Reconstructed is today
+## What AVP2-Reconstructed is
 
-- A byte-matching decompilation: 4,558 of 4,774 engine functions match the original. The rest are 41 "stubs"
-  (written, behave the same, but don't match byte for byte), compiler-generated funclets, and two inline copies.
-  So **every real engine function has source**.
-- Its build is not a standalone game. The relink check (`tools/build.py gate`) takes the matched objects and
-  fills everything else, **including all the data sections** (initialised globals, vtables, string tables),
-  from the original exe's bytes. Its README says a standalone link of the source alone exists only as an
-  unpublished experiment, which found layout bugs (globals that must be adjacent, members that were wrongly
-  separate globals).
+- A byte-matching decompilation of AVP2 1.0.9.6's `lithtech.exe`. 4,558 of 4,774 functions match the original;
+  the rest are 41 "stubs" (written, behave the same, not byte-identical), compiler-generated funclets and two
+  inline copies. **Every real engine function has source, and so does the data:** its `tools/source_link.py`
+  links the exe from source alone ("No byte of the retail image's code or data is read"), with VC6.
 - It needs the LithTech 2.2 "Talon" SDK and lithshared headers, which are not in the repository. avp2src's
   `src/LT2` has them.
 - The renderer (`d3d.ren`) is only 53% matched, but we replace it with ours anyway.
 
-## Probe: modern clang (zig) instead of VC6
+## Result: the whole engine compiles and links with a modern compiler
 
-`tools/phase4/try_build.sh <AVP2-Reconstructed> <avp2src>` compiles every engine unit with zig's clang
-(`pip install ziglang`; target x86-windows-gnu, libc++ and the mingw-w64 headers, which include DirectX 8
-headers) and lists the symbols that nothing defines. The only source change is in a copy of the SDK:
-`strip_fnptr_defaults.py` removes default arguments from function-pointer members (5 headers), a VC6 extension
-clang rejects.
+`tools/phase4/try_build.sh <AVP2-Reconstructed> <avp2src>` uses zig's clang (`pip install ziglang`; target
+x86-windows-gnu, libc++, mingw-w64 headers and import libraries).
 
-Result:
+- **All 146 engine units compile** and **link into a `lithtech.exe`** (1.6 MB).
+- Its imports are the retail exe's: the same 89 Miles functions by their decorated names, plus dinput, wsock32,
+  winmm, ole32, user32, gdi32 and kernel32. The C runtime is the system's UCRT instead of a static LIBCMT.
+- It follows `source_link.py`: link order from `config/units.csv`; the 31 functions the original linker folded
+  together (`config/icf_aliases.csv`) become jumps to the function they were folded into; an import library for
+  `mss32.dll` is made from the Miles calls.
 
-- **130 of 146 engine units compile** to objects unchanged.
-- 16 fail. The causes are ordinary VC6-era C++, each a small fix:
-  - `min`/`max` taken from `windows.h` macros;
-  - missing `typename`; old two-phase lookup (`CBaseList::CBaseList` used as a type, members of a dependent
-    base used unqualified);
-  - looser exception specifications on overrides;
-  - `char_traits<unsigned char>` (VC6's library had it);
-  - two units with `__try`/`__except` (the crash handler), which mingw targets compile only with care. They
-    could be dropped or replaced by a vectored handler.
-- **413 undefined symbols** across the 130 objects:
-  - 171 Windows imports (resolved by the import libraries);
-  - the C runtime;
-  - DirectX GUIDs (`dxguid`);
-  - Miles (`AIL_*`; our OpenMiles replacement provides them), WON;
-  - the `df_*` file-tree functions, from the lithshared rez code in the failing units;
-  - functions of the 16 failing units (`sm_*`, `cm_*`, `CClientMgr::*`, `CServerMgr::*`);
-  - **engine globals** (`g_ClientGlob`, `g_DLinkBank`, counters, ...). These are the data the repository
-    has not reconstructed. Their definitions, initial values and adjacency must be written. This is the real work.
+Changes needed, all in copies made by the script (`fixups.py`, `compat/`):
 
-## Conclusion and next steps
+- **VC6-era C++ that clang rejects (8 exact text fixes):**
+  - a constructor called as a statement;
+  - missing `typename` and `this->`;
+  - `throw()` on two exception destructors;
+  - a literal passed by non-const reference;
+  - `fgets(...) > 0`;
+  - a `const char *` passed to `WriteString`.
+- **Default arguments in function-pointer members:** removed from 5 SDK headers (`strip_fnptr_defaults.py`).
+- **Monolith's prebuilt libraries:** the SDK headers ask the linker for them by path (34 headers). Their code is
+  in the engine source, so the requests are dropped.
+- **Headers forced into single units:**
+  - min/max macros;
+  - `windows.h` for one unit;
+  - `char_traits<unsigned char>` for WON's byte strings;
+  - `__try`/`__except` turned off in the crash handler and WinMain. This changes behaviour: no crash report.
+- **Stand-ins:**
+  - WON authentication (WON shut down in 2004; its prebuilt objects aren't available) always fails;
+  - three TCHAR imports that mingw's headers declare but no runtime exports.
+- **Not yet:** the resources (`config/lithtech.rc`). They need the icon and console font from the retail exe.
 
-VC6 is **not** required for a working (non-byte-matching) build. A modern compiler takes nearly all of the
-source as it is. VC6 matters only to keep matching the original byte for byte, which we don't need. Since
-2026-12-01 zig is enough here.
+VC6 is not needed for any of this.
 
-The large task is the data: defining every global the code uses, with the original's initial values and the
-layout constraints the README lists. Then link, run under the game's data, and compare behaviour against the
-retail exe (the world-speed and timing measurements we already have are a good regression check).
+## The blocker: the C++ ABI
 
-Order:
-1. Fix the 16 units (a fork or patch set kept in our repo; nothing pushed upstream without asking).
-2. Link and turn the undefined list into a definitions file: import libs, CRT, our OpenMiles, stubs for WON
-   (GameSpy/OpenSpy replaces it), then the globals.
-3. Fill the globals' initial values from the original exe's data sections (addresses are in the repository's
-   `// GLOBAL:` annotations and symbol tables).
-4. First boot to the menu; then a level; then multiplayer against a retail client.
+This build can't run the game, and that's not a missing piece of source. The stock game modules (`cshell.dll`,
+`object.lto`, both games) were built with Microsoft's compiler and call the engine through C++ interfaces with
+virtual functions:
 
-Primal Hunt's engine is a different build (avp2src is its source). Reconstructed covers AVP2 1.0.9.6 only.
+- `ILTClient`, `ILTServer` and `ILTCommon`;
+- `ILTStream`;
+- `IClientShell` and `IServerShell`;
+- `BaseClass`.
+
+All of them have a **virtual destructor**. Microsoft's ABI gives a virtual destructor one vtable slot; the GNU
+(Itanium) ABI that mingw uses gives it two. Every function after the destructor sits one slot further down, so a
+game module would call the wrong engine function. The `this` convention and struct layouts agree; the vtables
+don't.
+
+To run with the stock game modules, the engine must be compiled for the Microsoft ABI (`i686-pc-windows-msvc`).
+That needs Microsoft's C/C++ runtime and the Windows SDK, which can't be downloaded here (the sandbox blocks
+Microsoft's servers).
+
+These two compilers can produce the Microsoft ABI:
+
+- **Visual Studio 2022 Build Tools.** Free; it has `cl` and `clang-cl`. This is the practical route.
+  - It installs with a UAC prompt, so the user does it.
+  - The fixes above carry over: modern MSVC also rejects these VC6-isms. The forced headers become `/FI`.
+  - The link is `source_link.py`'s, with the new toolset.
+- **VC6 SP5 with the Processor Pack.** This is AVP2-Reconstructed's own toolchain, and it is the only one that
+  gives a byte-identical exe. That only matters for their matching work.
+
+## Next steps
+
+1. On the user's PC: install Visual Studio 2022 Build Tools (C++ workload, x86). Port `try_build.sh` to a
+   `build_msvc.bat` that uses `cl` or `clang-cl`.
+2. Build, then run AVP2 with it in the test copy, as `lithtech_src.exe` next to the retail exe:
+   - the menu;
+   - a level;
+   - a save and load;
+   - multiplayer against a retail client.
+
+   Compare against the retail exe with the measurements we already have: world speed, timings, and the renderer
+   log. Our renderer's in-memory engine patches won't recognise this exe and stay off, as intended.
+3. Then move the fixes from in-memory patches into the source: the world tick (M-10), animation milliseconds
+   (M-11) and the clock (M-12).
+
+Primal Hunt's engine is a different build (avp2src reconstructs it). AVP2-Reconstructed covers AVP2 1.0.9.6
+only.
