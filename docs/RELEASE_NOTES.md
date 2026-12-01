@@ -33,6 +33,8 @@ The 3D world now matches the original renderer. We checked it against screenshot
 ### Frame rate
 
 - The world no longer runs fast above 100 frames a second, in AVP2 and in Primal Hunt. The game's world tick is limited to every 10 ms in memory; `avp2m_worldtick 0` turns this off.
+- Animations, and the rate of fire that weapon animations drive, no longer run slow at high frame rates. The engine used to drop part of a millisecond every frame; `avp2m_animms 0` turns this fix off.
+- The engine clock is precise to below a millisecond (it uses the performance counter); `avp2m_qpcclock 0` turns this off.
 
 ### For bug reports
 
@@ -42,4 +44,4 @@ The 3D world now matches the original renderer. We checked it against screenshot
 
 - At 21:9 the weapon and hands can show their edges at the sides. Try `avp2m_vmfov` and tell us which value looks right.
 - Zoom scopes may look stretched sideways on wide screens. Aim is not affected.
-- The rest of the frame-rate fixes (animation timing, some movement amounts) are still to come.
+- Some movement amounts in the game code still apply once per frame (stopping, crouch and ladder damping); that fix is still to come.
