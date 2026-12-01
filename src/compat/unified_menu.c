@@ -40,6 +40,9 @@
 #define R_LEVEL_ONFOCUS    0x0000A1D0u
 #define R_STATUS_CALL      0x00041D0Cu   /* call HandleMissionStatus */
 #define R_STATUS           0x00041E00u
+#define OFF_NEXTLINK 0xE8u        /* CBaseFolder::m_nNextLink */
+#define OFF_FIXED 0x48u           /* CBaseFolder::m_fixedControlArray (begin, end) */
+#define COLUMN_GAP 48
 #define R_MISSIONMGR       0x001F7B20u   /* g_pMissionMgr */
 #define R_LTCLIENT         0x001F7024u   /* g_pLTClient */
 #define OFF_CAMPAIGNS      0x1178
@@ -129,6 +132,48 @@ static void hook_format(void)
 }
 
 /* In place of AddLink("Warp") in CFolderSingle::Build: our three links first. */
+/* Lay the three AVP2 links out as a second column: each one on the row of
+   the stock link for the same species (Corporate, Predator, Predalien),
+   to the right of the widest of them.  Links are fixed controls, so the
+   position set here is where they stay (CLTGUICtrl::m_pos at +0x20). */
+typedef int (__attribute__((thiscall)) *ctrl_width_fn)(void *);
+static void second_column(void *folder, uint8_t *mine[3], const uint32_t stock[3])
+{
+    uint8_t **arr = *(uint8_t ***)((uint8_t *)folder + OFF_FIXED);
+    uint8_t **end = *(uint8_t ***)((uint8_t *)folder + OFF_FIXED + 4);
+    uint8_t *theirs[3] = { 0, 0, 0 };
+    int right = 0, i;
+    char msg[200];
+    if (!arr || end < arr || end - arr > 256) return;
+    for (; arr < end; arr++) {
+        uint8_t *c = *arr;
+        if (!c) continue;
+        for (i = 0; i < 3; i++)
+            if (*(uint32_t *)(c + 0x8) == stock[i] && !theirs[i]) theirs[i] = c;
+    }
+    for (i = 0; i < 3; i++) {
+        int w, x;
+        if (!theirs[i] || !mine[i]) {
+            if (g_log) g_log("unified menu: stock campaign link not found; AVP2 links left where AddLink put them");
+            return;
+        }
+        w = ((ctrl_width_fn)(*(void ***)theirs[i])[0x14 / 4])(theirs[i]);
+        x = *(int32_t *)(theirs[i] + 0x20) + (w > 0 && w < 640 ? w : 0);
+        if (x > right) right = x;
+    }
+    right += COLUMN_GAP;
+    for (i = 0; i < 3; i++) {
+        *(int32_t *)(mine[i] + 0x20) = right;
+        *(int32_t *)(mine[i] + 0x24) = *(int32_t *)(theirs[i] + 0x24);
+    }
+    if (g_log) {
+        wsprintfA(msg, "unified menu: AVP2 links placed at x %d, rows %d/%d/%d (stock links at x %d)",
+                  right, *(int32_t *)(mine[0] + 0x24), *(int32_t *)(mine[1] + 0x24),
+                  *(int32_t *)(mine[2] + 0x24), *(int32_t *)(theirs[0] + 0x20));
+        g_log(msg);
+    }
+}
+
 static void *__attribute__((thiscall)) my_warp_link(void *folder, int32_t str, uint32_t cmd, int32_t help)
 {
     {
@@ -140,16 +185,18 @@ static void *__attribute__((thiscall)) my_warp_link(void *folder, int32_t str, u
     if (g_on) {
         static const uint32_t stock[3] = { 0x13, 0x14, 0x15 };   /* Marine, Predator, Alien */
         static const int32_t fx[3] = { 1, 2, 3 };                  /* the species picture (Param1), as the stock links */
+        uint8_t *mine[3];
         int i;
         for (i = 0; i < 3; i++) {
             uint8_t *c = (uint8_t *)g_addlink(folder, ID_LABEL + i, CMD_BASE + stock[i], ID_LABEL + 3 + i);
             if (c) *(int32_t *)(c + 0xC) = fx[i];
-            if (g_log) {
-                char msg[96];
-                wsprintfA(msg, "unified menu: link %d added: control %p", i, c);
-                g_log(msg);
-            }
+            mine[i] = c;
         }
+        /* AddLink took link slots 4-6 of the folder's 6 (m_nNextLink at +0xE8):
+           give them back, so Warp keeps its own slot 4 and nothing reads past
+           the end of m_LinkPos. */
+        *(int32_t *)((uint8_t *)folder + OFF_NEXTLINK) -= 3;
+        second_column(folder, mine, stock);
     }
     return g_addlink(folder, str, cmd, help);
 }
