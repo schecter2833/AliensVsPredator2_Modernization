@@ -35,6 +35,7 @@ add_library(avp2m_d3d11 SHARED
   src/compat/host_safety.c
   src/compat/ph_fixes.c
   src/compat/browser_safety.c
+  src/compat/unified_menu.c
   src/renderer/d3d11/avp2m_d3d11.def)
 set_target_properties(avp2m_d3d11 PROPERTIES PREFIX "" SUFFIX ".ren")
 target_link_libraries(avp2m_d3d11 PRIVATE d3d11 dxgi dxguid user32 kernel32)
@@ -53,7 +54,7 @@ add_custom_command(TARGET avp2m_trace POST_BUILD
 # AVP2M_Launcher.exe: starts AVP2 or Primal Hunt with the renderer and its settings (src/launcher)
 file(STRINGS src/renderer/d3d11/avp2m_d3d11.c AVP2M_VERSION_LINE REGEX "^#define RENDERER_VERSION ")
 string(REGEX REPLACE ".*\"([^\"]+)\".*" "\\1" AVP2M_VERSION "${AVP2M_VERSION_LINE}")
-add_executable(avp2m_launcher WIN32 src/launcher/launcher.c)
+add_executable(avp2m_launcher WIN32 src/launcher/launcher.c src/launcher/merge.c)
 set_target_properties(avp2m_launcher PROPERTIES OUTPUT_NAME "AVP2M_Launcher")
 target_compile_definitions(avp2m_launcher PRIVATE AVP2M_VERSION="${AVP2M_VERSION}")
 target_link_libraries(avp2m_launcher PRIVATE shell32 ole32 user32 gdi32 kernel32)

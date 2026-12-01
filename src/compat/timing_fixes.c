@@ -319,7 +319,15 @@ int avp2m_install_timing_fixes(timing_fix_log_fn log)
     return n;
 }
 
-int avp2m_engine_build(void) { return g_exe; }
+/* Which engine build this is: known as soon as asked (before the timing fixes go in, for the early hooks). */
+int avp2m_engine_build(void)
+{
+    unsigned i;
+    if (g_exe >= 0) return g_exe;
+    for (i = 0; i < sizeof k_srv_targets / sizeof k_srv_targets[0]; i++)
+        if (sig_matches((const uint8_t *)(uintptr_t)k_srv_targets[i].addr, k_srv_targets[i].sig)) { g_exe = (int)i; break; }
+    return g_exe;
+}
 
 void avp2m_timing_fix_enable(int server_gate) { g_srv_on = server_gate != 0; }
 void avp2m_timing_fix_options(int anim_ms, int qpc_clock) { g_animms_on = anim_ms != 0; g_qpc_on = qpc_clock != 0; }

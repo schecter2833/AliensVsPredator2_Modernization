@@ -29,6 +29,7 @@
 #include "../../compat/host_safety.h"
 #include "../../compat/ph_fixes.h"
 #include "../../compat/browser_safety.h"
+#include "../../compat/unified_menu.h"
 #include "fsr.h"
 #include <stddef.h>
 #include <string.h>
@@ -200,6 +201,7 @@ static int g_screen_pass = 1;
 static int g_spr_light = 1;       /* cvar avp2m_sprlight: sprites lit by the light grid and dynamic lights (unless FLAG_NOLIGHT) */     /* cvar avp2m_screenpass: the scene's light scale / add and world colour */
 static int g_light_add_poly = 1;  /* engine console variable LightAddPoly (stock default 1) */              /* FogEnable (and avp2m_fog), read each level frame */
 static float g_hor_factor = 1.0f;       /* Hor+ widening of the current scene (target width / 4:3 width) */
+static int g_phcli_skipped;              /* DllMain: phcli.dll's patch of the stock renderer turned off */
 static int g_wide_overlays = 1;         /* cvar avp2m_wideoverlay: full-view camera overlays cover the wide screen */
 static int g_scope43;                   /* cvar avp2m_scope43: the rail gun scope stays 4:3, black beside it */
 static int g_scope_bars;                /* the scope was drawn this frame: present fills beside the 4:3 area */
@@ -5603,6 +5605,8 @@ static void hook_window_log(HWND h)
 }
 
 
+static void plain_log(const char *what);
+static int unified_on(void) { return cvar_int("avp2m_unified", 0); }
 static int __cdecl r_init(RenderInit *init)
 {
     D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0 };
@@ -5610,6 +5614,7 @@ static int __cdecl r_init(RenderInit *init)
     HRESULT hr;
 
     init->version = AVP2M_RENDER_VERSION;
+    avp2m_unified_watch(unified_on, plain_log);   /* before the client shell builds its menus */
     g_hwnd = (HWND)init->main_window;
     hook_window_log(g_hwnd);
     g_w = init->mode.width ? init->mode.width : 640;
@@ -6776,7 +6781,7 @@ static void __cdecl r_swap_buffers(uint32_t flags)
             on = cvar_int("avp2m_cursorhooks", 1) != 0;
             if (on) avp2m_cursor_hooks_init(cursor_log, cursor_map, NULL);
         }
-        if (now - last > 1000) { if (on) avp2m_hook_cursor_apis(); avp2m_screenpos_install(plain_log); avp2m_hook_game_clock(plain_log); avp2m_movement_fix(cvar_int("avp2m_movefix", 0), plain_log); avp2m_mouse_fix(cvar_int("avp2m_mousefix", 0), cvar_int("avp2m_mousegain", 200), plain_log); avp2m_host_safety(cvar_int("avp2m_hostsafety", 0), plain_log); avp2m_ph_fixes(cvar_int("avp2m_phfixes", 0), plain_log); avp2m_browser_safety(cvar_int("avp2m_browsersafety", 0), plain_log); ensure_mouse_front(); last = now; }
+        if (now - last > 1000) { if (on) avp2m_hook_cursor_apis(); avp2m_screenpos_install(plain_log); avp2m_hook_game_clock(plain_log); avp2m_movement_fix(cvar_int("avp2m_movefix", 0), plain_log); avp2m_mouse_fix(cvar_int("avp2m_mousefix", 0), cvar_int("avp2m_mousegain", 200), plain_log); avp2m_host_safety(cvar_int("avp2m_hostsafety", 0), plain_log); avp2m_ph_fixes(cvar_int("avp2m_phfixes", 0), plain_log); avp2m_browser_safety(cvar_int("avp2m_browsersafety", 0), plain_log); avp2m_unified_menu(cvar_int("avp2m_unified", 0), plain_log); ensure_mouse_front(); last = now; }
     }
     {   /* automated test runs: avp2m_quitafter N closes the game N seconds after the first frame */
         static DWORD t0;
@@ -7096,6 +7101,8 @@ __declspec(dllexport) void __cdecl RenderDLLSetup(RenderStruct *rs)
     g_rs = rs;
     for (i = 0; i < RS_SLOT_COUNT; i++) rs->slots[i] = slots[i];
     rlog("avp2m_d3d11 %s: RenderDLLSetup(%p)", RENDERER_VERSION, (void *)rs);
+    if (g_phcli_skipped) rlog("phcli.dll (Primal Hunt community fix): its patch for the stock d3d.ren skipped (it would write into this renderer)");
+    else if (GetModuleHandleA("phcli.dll")) rlog("phcli.dll is loaded but its renderer patch was not recognised");
 }
 
 /* Display modes: everything the primary output supports at 32 bpp, plus the
@@ -7171,6 +7178,34 @@ __declspec(dllexport) void __cdecl FreeModeList(RenderMode *list)
     }
 }
 
+/* Primal Hunt's community client fix, phcli.dll (2022, loaded by its dinput.dll), hooks the engine's
+   LoadLibraryA of the renderer and patches the module it gets back as if it were the stock PH d3d.ren: a
+   call at +0x1B9FF and 0.5f into eight floats at +0x5DFA4..+0x5E16C. In our renderer those offsets are our
+   own code and read-only data, so the game crashed at start (an access violation in phcli.dll). We are
+   loaded from inside that hook, so our DllMain runs before it goes on: it makes the hook return straight
+   after LoadLibraryA ("push 0" after "mov esi,eax" becomes "jmp" to its "mov eax,esi; pop esi; ret 4").
+   Only that one phcli build, checked byte for byte (relocated addresses skipped); its other fixes stay. */
+static void skip_phcli_renderer_patch(void)
+{
+    static const uint8_t a[] = { 0x8B, 0x44, 0x24, 0x04, 0x56, 0x50, 0xFF, 0x15 };          /* +0x5090 */
+    static const uint8_t b[] = { 0x8B, 0xF0, 0x6A, 0x00, 0x68 };                              /* +0x509C */
+    static const uint8_t c[] = { 0x8D, 0x8E, 0xFF, 0xB9, 0x01, 0x00, 0x51, 0xE8 };          /* +0x50A5 */
+    static const uint8_t d[] = { 0x85, 0xF6, 0x74, 0x35, 0xB8, 0x00, 0x00, 0x00, 0x3F,
+                                 0x89, 0x86, 0xA4, 0xDF, 0x05, 0x00 };                        /* +0x50B4 */
+    static const uint8_t e[] = { 0x8B, 0xC6, 0x5E, 0xC2, 0x04, 0x00 };                        /* +0x50ED */
+    uint8_t *m = (uint8_t *)GetModuleHandleA("phcli.dll"), *p;
+    DWORD old;
+    if (!m || IsBadReadPtr(m + 0x5090, 0x70)) return;
+    if (memcmp(m + 0x5090, a, sizeof a) || memcmp(m + 0x509C, b, sizeof b) || memcmp(m + 0x50A5, c, sizeof c) ||
+        memcmp(m + 0x50B4, d, sizeof d) || memcmp(m + 0x50ED, e, sizeof e)) return;
+    p = m + 0x509E;
+    if (!VirtualProtect(p, 2, PAGE_EXECUTE_READWRITE, &old)) return;
+    p[0] = 0xEB; p[1] = 0x4D;   /* jmp +0x50ED */
+    VirtualProtect(p, 2, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 2);
+    g_phcli_skipped = 1;
+}
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
@@ -7178,6 +7213,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         g_self = inst;
         g_t0 = GetTickCount();
         DisableThreadLibraryCalls(inst);
+        skip_phcli_renderer_patch();
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_log != INVALID_HANDLE_VALUE) CloseHandle(g_log);
     }

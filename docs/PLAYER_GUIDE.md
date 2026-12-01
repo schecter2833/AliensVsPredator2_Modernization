@@ -65,6 +65,19 @@ These are new and off by default. Try them and report what you see.
 Anything here is added to the game's command line, for example `+avp2m_mousegain 250`. Every option is listed in
 [the renderer's settings table](../src/renderer/d3d11/README.md).
 
+## AVP2 campaigns inside Primal Hunt (experimental)
+
+With Primal Hunt, the launcher can start one game with all six campaigns: Primal Hunt's Corporate,
+Predator and Predalien, and beside them AVP2's Marine, Predator and Alien, each with its own menu
+model and chapter list. Tick **AVP2 campaigns in the Primal Hunt menu (one game)** under "Being tested".
+
+When you click Play, the launcher builds an `avp2m_merge` folder next to itself from your own two
+installs (the AVP2 and Primal Hunt folders set in the launcher): `Attributes\Missions.txt`, Primal Hunt's
+mission list followed by AVP2's, and `Attributes\FX.txt`, Primal Hunt's effects with AVP2's drone
+as the AVP2 Alien menu model. Nothing from either game ships with this project. Untick the setting
+to play Primal Hunt on its own.
+Multiplayer is not affected by the merged menu, but has not been retested with it on.
+
 ## Multiplayer
 
 The renderer changes only what you see and how the game counts time, so you can play on servers with players

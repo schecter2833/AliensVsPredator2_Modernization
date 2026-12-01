@@ -743,3 +743,15 @@ smoothing (AVP2 0x0043F792, PH 0x0044356A) with a call. For type 3 the value bec
 and m_dwTime (+0xF8) is moved into the past, so the following code always pushes a zero after the add. Other types,
 and the cvar off, do the stock add; the flags of `cmp eax,3` survive for the `jne` after. Checked in an x86
 emulator. Gain 200% by default (avp2src uses 2x for the same reason).
+
+## phcli.dll (Primal Hunt community client fix)
+
+The user's Primal Hunt has `phcli.dll` (April 2022) and a `dinput.dll` that loads it, from a community fix pack
+(it adds an FPS display and frame limit, console logging, crash dumps, ...). It hooks lithtech.exe's
+`LoadLibraryA` of the renderer and patches the module it loaded as if it were the stock PH `d3d.ren`: a call
+written at +0x1B9FF and 0.5f into eight floats at +0x5DFA4 to +0x5E16C. With our renderer those offsets are our
+code and read-only data, so Primal Hunt crashed at start (access violation in phcli.dll at +0x50BD, writing to
+the renderer's base + 0x5DFA4). Our DllMain runs inside that LoadLibraryA, before phcli continues: it changes
+phcli's `push 0` at +0x509E into `jmp +0x50ED` (return the module untouched), only when the bytes of that
+function match. The log says "phcli.dll ... renderer patch skipped". phcli's other patches (lithtech.exe call
+sites 0x48B77E, 0x436952, 0x44B0A3, cshell) are left alone; none overlaps ours.
