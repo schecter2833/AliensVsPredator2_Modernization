@@ -4791,8 +4791,9 @@ static void update_light_anims(RenderContext *rc)
 /* ---- avp2m_pvs: the level's visibility, as stock (AVP2-Reconstructed d3dren tagnodes.cpp d3d_TagVisibleLeaves).
    The engine's world tree (MainWorld +0x6C, a C++ object; its vtable slot 0x14 is DoVisQuery) is asked from
    the camera: its vis container runs the BSP's leaf visibility lists from the camera's leaf and calls back
-   for each leaf it reaches (Leaf: +0x20 WorldPoly **m_Polies, +0x24 m_nPolies). AVP2 1.0.9.6 only for now
-   (Primal Hunt's world tree is to be checked). ---- */
+   for each leaf it reaches (Leaf: +0x20 WorldPoly **m_Polies, +0x24 m_nPolies). Primal Hunt's engine has the
+   same world tree, request (0x48 bytes) and leaf layouts (avp2src src/modern/render/ltworld.h, whose renderer
+   makes the same call in both games); only its code is larger, so the range check is per build. ---- */
 typedef struct VisReq {
     uint32_t obj_array;               /* 0x00 NOA_Objects */
     float view[3];                    /* 0x04 */
@@ -4842,11 +4843,12 @@ static int pvs_prepare(RenderContext *rc, const float *campos)
     D3D11_MAPPED_SUBRESOURCE ms;
     uint32_t bi, cur = 0, t;
     static int logged;
-    if (!rc->ib || !rc->ibcpu || !rc->tri_pvs || !rc->npvs || avp2m_engine_build() != 0) return 0;
+    int ex = avp2m_engine_build();
+    if (!rc->ib || !rc->ibcpu || !rc->tri_pvs || !rc->npvs || ex < 0 || ex > 1) return 0;
     tree = world + 0x6C;
     if (!readable(tree, 8) || !readable((vt = RDPTR(tree, 0)), 0x18)) return 0;
     fn = (DoVisQueryFn)(uintptr_t)RD32(vt, 0x14);
-    if ((uintptr_t)fn < 0x00401000u || (uintptr_t)fn > 0x004C0000u) return 0;   /* lithtech.exe code only */
+    if ((uintptr_t)fn < 0x00401000u || (uintptr_t)fn >= (ex ? 0x004D30CEu : 0x004C54B5u)) return 0;   /* lithtech.exe .text only */
     memset(&req, 0, sizeof req);
     req.view[0] = campos[0]; req.view[1] = campos[1]; req.view[2] = campos[2];
     req.radius = 10000.0f;

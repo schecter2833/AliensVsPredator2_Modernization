@@ -89,6 +89,7 @@ An injected DLL that patches `lithtech.exe` at runtime. The files on disk are ne
 - [ ] Frame-time / physics fix for high FPS (movement, jumping and wall-walking break above ~60 FPS)
   - [x] World runs fast above 100 FPS: server tick gate in memory (`avp2m_worldtick`), AVP2 1.0.9.6 and Primal Hunt (same function and fields in both builds; Primal Hunt's to be checked in game)
   - [x] Animation time truncated to whole milliseconds (M-11: the fraction carried at the 5 client sites and once per server tick, `avp2m_animms`) and the engine clock from the performance counter (M-12: `time_GetTime`, `avp2m_qpcclock`), in memory for AVP2 and Primal Hunt; to be checked in game. The game's own menu clock (`CWinUtil::GetTime`, GetTickCount) is still to do
+  - [x] Level visibility (PVS) for Primal Hunt too (same world tree layout, avp2src ltworld.h)
   - [x] Per-frame amounts in the game code: movement stop threshold, minimum move, crouch/ladder damping (avp2src M-14), in memory in cshell.dll, AVP2 and PH (`avp2m_movefix`, off until tested)
   - [ ] M-14 remainder: debris bounce stop, spark chance (client effects)
 - [x] Raw mouse input / acceleration: not needed. The engine already reads DirectInput deltas (no Windows pointer acceleration) and pins the Windows cursor to the window centre every frame, so menus and mouselook work in scaled fullscreen. Cursor calls are hooked and logged (`src/compat/cursor_hooks.c`); game-mode-sized `ClipCursor` rectangles would be mapped to the shown image
