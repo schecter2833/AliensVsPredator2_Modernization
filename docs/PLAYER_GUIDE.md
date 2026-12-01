@@ -71,9 +71,11 @@ With Primal Hunt, the launcher can start one game with all six campaigns: Primal
 Predator and Predalien, and beside them AVP2's Marine, Predator and Alien, each with its own menu
 model and chapter list. Tick **AVP2 campaigns in the Primal Hunt menu (one game)** under "Being tested".
 
-It needs an `avp2m_merge` folder next to the launcher, holding the merged mission list
-(`Attributes\Missions.txt`) and menu effects (`Attributes\FX.txt`) built from your own two installs.
-There is no tool to build it yet, so for now the setting is off unless that folder is there.
+When you click Play, the launcher builds an `avp2m_merge` folder next to itself from your own two
+installs (the AVP2 and Primal Hunt folders set in the launcher): `Attributes\Missions.txt`, Primal Hunt's
+mission list followed by AVP2's, and `Attributes\FX.txt`, Primal Hunt's effects with AVP2's drone
+as the AVP2 Alien menu model. Nothing from either game ships with this project. Untick the setting
+to play Primal Hunt on its own.
 Multiplayer is not affected by the merged menu, but has not been retested with it on.
 
 ## Multiplayer

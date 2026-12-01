@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include "merge.h"
 
 #define APP_TITLE "AVP2M Launcher"
 /* Marker that tools/make_release.py looks for: it only ships an .exe that carries it (our own build). */
@@ -83,14 +84,7 @@ static void load_settings(void)
     g_s.phfixes = ini_int("phfixes", 0);
     g_s.browsersafe = ini_int("browsersafety", 0);
     g_s.pvs = ini_int("pvs", 0);
-    {
-        /* On by default only where the merged data is there (only built by hand so far). */
-        char m[MAX_PATH * 2];
-        DWORD at;
-        _snprintf(m, sizeof m, "%s\\avp2m_merge", g_dir); m[sizeof m - 1] = 0;
-        at = GetFileAttributesA(m);
-        g_s.unified = ini_int("unified", at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0);
-    }
+    g_s.unified = ini_int("unified", 1);
     ini_str("resolution", "", g_s.res, sizeof g_s.res);
     ini_str("extra", "", g_s.extra, sizeof g_s.extra);
 }
@@ -246,13 +240,15 @@ static int build_command(char *cmd, size_t n)
         if (g_s.unified) {
             /* One game: AVP2's three campaigns beside Primal Hunt's.  avp2m_merge holds the merged
                mission list and menu models, read last so they win over both games' own files. */
-            char m[MAX_PATH * 2];
-            DWORD at;
+            char m[MAX_PATH * 2], err[400];
             _snprintf(m, sizeof m, "%s\\avp2m_merge", g_dir); m[sizeof m - 1] = 0;
-            at = GetFileAttributesA(m);
-            if (at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY)) {
-                MessageBoxA(g_wnd, "The AVP2 campaigns need the avp2m_merge folder next to the launcher.\n"
-                                   "Untick \"AVP2 campaigns in the Primal Hunt menu\" to play Primal Hunt alone.", APP_TITLE, MB_ICONWARNING);
+            /* Made fresh from the two installs at every start, so it follows any patch of either game. */
+            if (!avp2m_build_merge(m, a, p, err, sizeof err)) {
+                char msg[600];
+                _snprintf(msg, sizeof msg, "The AVP2 campaigns could not be set up:\n%s\n\n"
+                          "Untick \"AVP2 campaigns in the Primal Hunt menu\" to play Primal Hunt alone.", err);
+                msg[sizeof msg - 1] = 0;
+                MessageBoxA(g_wnd, msg, APP_TITLE, MB_ICONWARNING);
                 return 0;
             }
             cat(cmd, n, " -rez \"%s\"", m);
