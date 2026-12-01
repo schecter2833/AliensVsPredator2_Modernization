@@ -273,7 +273,7 @@ static int g_mdl_cull = 1;    /* cvar avp2m_mdlcull: cull back faces of all mode
 static int g_level_frame;     /* a level scene (draw mode 1) was rendered since the last present */
 static int g_menu_zoom = -1;  /* cvar avp2m_menuzoom: scale the game's 640x480 menus to the window height */  /* cvar avp2m_twincull: 0 off, 1 cull CCW-wound (stock D3DCULL_CCW), 2 cull CW-wound */
 
-typedef struct DrawBatch { RTexture *tex; void *shared; int lmpage; int bsp; UINT first, count; int trans; int tool; } DrawBatch;
+typedef struct DrawBatch { RTexture *tex; void *shared; int lmpage; int bsp; UINT first, count; int trans; int tool; float bmin[3], bmax[3]; } DrawBatch;
 
 /* Lightmap atlas pages (built per world at load). */
 #define LM_PAGE 2048
@@ -2751,9 +2751,23 @@ static void build_world(RenderContext *rc)
                     rc->batches[rc->nbatches].shared = tris[i].tex ? tris[i].tex->shared : NULL;
                     rc->batches[rc->nbatches].lmpage = tris[i].lmpage;
                     rc->batches[rc->nbatches].first = (UINT)(i * 3);
+                    rc->batches[rc->nbatches].bmin[0] = rc->batches[rc->nbatches].bmin[1] = rc->batches[rc->nbatches].bmin[2] = 1e30f;
+                    rc->batches[rc->nbatches].bmax[0] = rc->batches[rc->nbatches].bmax[1] = rc->batches[rc->nbatches].bmax[2] = -1e30f;
                     rc->nbatches++;
                 }
                 rc->batches[rc->nbatches - 1].count += 3;
+                {   /* bounding box (in the BSP's own space) */
+                    DrawBatch *db = &rc->batches[rc->nbatches - 1];
+                    int c2;
+                    for (c2 = 0; c2 < 3; c2++) {
+                        const float pv[3] = { tris[i].v[c2].x, tris[i].v[c2].y, tris[i].v[c2].z };
+                        int a2;
+                        for (a2 = 0; a2 < 3; a2++) {
+                            if (pv[a2] < db->bmin[a2]) db->bmin[a2] = pv[a2];
+                            if (pv[a2] > db->bmax[a2]) db->bmax[a2] = pv[a2];
+                        }
+                    }
+                }
             }
             memset(&bd, 0, sizeof bd);
             bd.ByteWidth = (UINT)(n * 3 * sizeof(WVertex));
@@ -4882,6 +4896,14 @@ static void render_world(const uint8_t *sd)
         }
         if (pass == 1) write_dlights(pos, 1);
        int tpass;
+       int skyroom = 0, skyroom_skipped = 0;
+       float sbmin[3], sbmax[3];
+       if (pass == 1 && nsky && cvar_int("avp2m_skyroom", 1)) {
+           const float *bm = (const float *)(sd + SD_SKY_MIN);
+           int k2;
+           for (k2 = 0; k2 < 3; k2++) { sbmin[k2] = bm[k2] - 256.0f; sbmax[k2] = bm[3 + k2] + 256.0f; }
+           skyroom = sbmax[0] > sbmin[0] + 512.0f;
+       }
        if (pass == 0 && cvar_int("avp2m_skystock", 1)) {
         /* stock d3d_DrawSkyObjects: no depth test or write; the sky objects are painted in their list order
            (layered domes and cloud shells share one place, so a depth test splits them where they cross);
@@ -4963,6 +4985,13 @@ static void render_world(const uint8_t *sd)
             if (bb >= 0 && (uint32_t)bb < rc->nbsps && !is_sky && g_wm_vis &&
                 (rc->wm[bb] == 2 || (rc->wm[bb] == 1 && !rc->wmvis[bb] && (g_wm_strict || rc->wmown[bb] || !rc->wmlit[bb])))) continue;
             if (rc->batches[bi].tool && g_wm_vis) continue;   /* tool brushes (OCCLUDER), sky included */
+            if (pass == 1 && skyroom && !xf) {
+                /* the sky box is a room of the level (its own walls, a starfield) far from the playing area; stock
+                   only reaches it through the sky pass, and its visibility (PVS) keeps the main view out of it */
+                const DrawBatch *db = &rc->batches[bi];
+                if (db->bmin[0] >= sbmin[0] && db->bmin[1] >= sbmin[1] && db->bmin[2] >= sbmin[2] &&
+                    db->bmax[0] <= sbmax[0] && db->bmax[1] <= sbmax[1] && db->bmax[2] <= sbmax[2]) { skyroom_skipped++; continue; }
+            }
             if (g_solo[0] && !is_sky && bb >= 0 && (uint32_t)bb < rc->nbsps) {   /* diagnostics: avp2m_solo <bsp name> */
                 const uint8_t *sb = rc->bsps ? rc->bsps[bb] : NULL;
                 if (!sb || !readable(sb, 0x40) || strncmp((const char *)sb + 4, g_solo, strlen(g_solo)) != 0) continue;
@@ -5025,6 +5054,14 @@ static void render_world(const uint8_t *sd)
             ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_on, 0);
         }
        }
+        {
+            static int srlog;
+            if (pass == 1 && skyroom && srlog < 3 && (skyroom_skipped || g_burst_dump)) {
+                srlog++;
+                rlog("sky room: %d batches inside the sky box %d,%d,%d .. %d,%d,%d left out of the main view", skyroom_skipped,
+                     (int)sbmin[0], (int)sbmin[1], (int)sbmin[2], (int)sbmax[0], (int)sbmax[1], (int)sbmax[2]);
+            }
+        }
         cur_xf = NULL;
         set_world_rows(NULL);
       }
