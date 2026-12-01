@@ -2312,8 +2312,8 @@ static void build_world(RenderContext *rc)
             /* stock (avp2src mr_ProcessWorldModel / d3d_ProcessWorldModel): a world model is translucent, all of
                it, when its first polygon's surface has SURF_TRANSLUCENT (0x08) */
             const uint8_t *p1 = RDPTR(polies, 0), *s1 = readable(p1, 0x30) ? RDPTR(p1, 0x2C) : NULL;
-            if (readable(s1, 0x34) && (RD32(s1, 0x30) & SURF_TRANSPARENT)) bsp_trans = 1;
-            if (readable(s1, 0x34) && (RD32(s1, 0x30) & 0x80000) && rc->nbsps) rc->wmadd[b] = 1;
+            if (readable(s1, 0x34) && (RD32(s1, 0x30) & SURF_TRANSPARENT)) { bsp_trans = 1; if (rc->nbsps) rc->wmadd[b] |= 2; }
+            if (readable(s1, 0x34) && (RD32(s1, 0x30) & 0x80000) && rc->nbsps) rc->wmadd[b] |= 1;
         }
         for (pi = 0; pi < np; pi++) {
             const uint8_t *poly = RDPTR(polies, pi * 4), *vlist, *surface, *v0;
@@ -2831,6 +2831,7 @@ static void quat_basis(const float *q, float *right, float *up, float *fwd)
     fwd[0]   = 2 * (x * z + w * y);     fwd[1]   = 2 * (y * z - w * x);     fwd[2]   = 1 - 2 * (x * x + y * y);
 }
 
+#define MAX_MODEL_PIECES 256   /* the alien intro's power loader has 68 pieces */
 #define OBJ_FLAGS     0x88    /* bit 0: visible */
 #define OBJ_FLAGS2    0x8C
 #define OBJ_COLOR     0x94
@@ -3102,7 +3103,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         nnodes = RD32(m, 0x2C);
         npieces = RD32(m, 0x3C);
         pieces = RDPTR(m, 0x38);
-        if (!nnodes || nnodes > 512 || !npieces || npieces > 64 || !readable(pieces, npieces * 4)) continue;
+        if (!nnodes || nnodes > 512 || !npieces || npieces > MAX_MODEL_PIECES || !readable(pieces, npieces * 4)) continue;
         if (!readable(RDPTR(o, 0), 0x4C)) continue;
         nodes = ((PFN_NodeXforms)(void *)(uintptr_t)RD32(RDPTR(o, 0), 0x48))(o, NULL);
         if (!readable(nodes, nnodes * 64)) continue;
@@ -3479,11 +3480,11 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                      (unsigned long)nodes_used[3], (unsigned long)nodes_used[2], (unsigned long)nodes_used[1], (unsigned long)nodes_used[0]);
             }
             if (pdiag) {   /* diagnostics: is this piece a copy of an earlier one (same vertex count and positions)? */
-                static const uint8_t *pv[64]; static uint32_t pn[64], pt[64];
+                static const uint8_t *pv[MAX_MODEL_PIECES]; static uint32_t pn[MAX_MODEL_PIECES], pt[MAX_MODEL_PIECES];
                 uint32_t q;
                 if (pi == 0) memset(pn, 0, sizeof pn);
-                if (pi < 64) { pv[pi] = verts; pn[pi] = nverts; pt[pi] = ntris; }
-                for (q = 0; q < pi && q < 64; q++) {
+                if (pi < MAX_MODEL_PIECES) { pv[pi] = verts; pn[pi] = nverts; pt[pi] = ntris; }
+                for (q = 0; q < pi && q < MAX_MODEL_PIECES; q++) {
                     if (pn[q] == nverts && pt[q] == ntris && readable(pv[q], nverts * 0x20)) {
                         uint32_t k3; float dp = 0, du = 0;
                         const uint8_t *ta = RDPTR(pieces, q * 4);
@@ -3511,11 +3512,11 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                    alien's teeth: pieces 6/10, 7/11 are the outside and the inside). Drawn double-sided they lie on
                    top of each other, the later one wins and rounding makes them trade pixels; stock culls back
                    faces there (D3DCULL_CCW). Cull only pieces that have such a twin. */
-                static const uint8_t *tv[64]; static uint32_t tn[64], tt[64];
+                static const uint8_t *tv[MAX_MODEL_PIECES]; static uint32_t tn[MAX_MODEL_PIECES], tt[MAX_MODEL_PIECES];
                 uint32_t q;
                 pcull = 0;
-                if (pi < 64) { tv[pi] = verts; tn[pi] = nverts; tt[pi] = ntris; }
-                for (q = 0; q < npieces && q < 64 && g_twin_cull; q++) {
+                if (pi < MAX_MODEL_PIECES) { tv[pi] = verts; tn[pi] = nverts; tt[pi] = ntris; }
+                for (q = 0; q < npieces && q < MAX_MODEL_PIECES && g_twin_cull; q++) {
                     const uint8_t *pq;
                     uint32_t nq, k3;
                     if (q == pi) continue;
@@ -4370,7 +4371,7 @@ static int mark_sky_bsps(RenderContext *rc, const uint8_t *sd, const float *camp
         if (!readable(o, 0x200) || o[OBJ_TYPE] != 2) continue;
         bsp = RDPTR(o, WM_BSP);
         for (b = 0; b < rc->nbsps; b++)
-            if (rc->bsps[b] == bsp) { rc->sky[b] = 1; found++; break; }
+            if (rc->bsps[b] == bsp) { rc->sky[b] = (uint8_t)(i < 254 ? i + 1 : 255); found++; break; }   /* list order + 1 */
     }
     /* sky camera: the view range is usually a single point; otherwise move
      * within it in proportion to the camera's place in the level */
@@ -4857,6 +4858,55 @@ static void render_world(const uint8_t *sd)
         }
         if (pass == 1) write_dlights(pos, 1);
        int tpass;
+       if (pass == 0 && cvar_int("avp2m_skystock", 1)) {
+        /* stock d3d_DrawSkyObjects: no depth test or write; the sky objects are painted in their list order
+           (layered domes and cloud shells share one place, so a depth test splits them where they cross);
+           each is tinted by its colour and alpha, translucent (alpha or additive) when its first surface
+           says so, solid otherwise */
+        const uint8_t *list = RDPTR(sd, SD_SKY_OBJS);
+        uint32_t nso = RD32(sd, SD_SKY_COUNT), so;
+        ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_off, 0);
+        if (g_ps_wt) ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_wt, NULL, 0);
+        if (nso > 254) nso = 254;
+        if (!readable(list, nso * 4)) nso = 0;
+        for (so = 0; so < nso; so++) {
+            const uint8_t *o = RDPTR(list, so * 4);
+            float tint[4], fl[4] = { 0, 0, 0, 0 };
+            int mode = -1;   /* 0 solid, 1 alpha, 2 additive */
+            if (!readable(o, 0x200) || o[OBJ_TYPE] != 2 || !(RD32(o, OBJ_FLAGS) & 1)) continue;
+            tint[0] = o[0x94] / 255.0f; tint[1] = o[0x95] / 255.0f; tint[2] = o[0x96] / 255.0f; tint[3] = o[0x97] / 255.0f;
+            for (bi = 0; bi < rc->nbatches; bi++) {
+                ID3D11ShaderResourceView *srv[2];
+                int bb = rc->batches[bi].bsp, lp = rc->batches[bi].lmpage, want;
+                const RTexture *bt;
+                if (bb < 0 || (uint32_t)bb >= rc->nbsps || rc->sky[bb] != so + 1) continue;
+                if (rc->batches[bi].tool && g_wm_vis) continue;
+                want = (rc->wmadd[bb] & 2) ? ((rc->wmadd[bb] & 1) ? 2 : 1) : 0;
+                if (want != mode) {
+                    mode = want;
+                    ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[mode == 2 ? OPT2D_ADD : mode == 1 ? OPT2D_ALPHA : OPT2D_SOLID], bf, 0xFFFFFFFFu);
+                }
+                if (rc->batches[bi].shared && RD32(rc->batches[bi].shared, 0x0C) != (uint32_t)(uintptr_t)rc->batches[bi].tex)
+                    rc->batches[bi].tex = get_texture(rc->batches[bi].shared);
+                bt = rc->batches[bi].tex;
+                fl[0] = (mode > 0 && bt && bt->has_alpha) ? 1.0f : 0.0f;   /* solid: no alpha cut */
+                fl[1] = mode == 2 ? 1.0f : 0.0f;
+                set_world_rows_t(rc->bsp_xf[bb], tint, fl);
+                cur_xf = rc->bsp_xf[bb];
+                srv[0] = bt ? bt->srv : g_white_srv;
+                srv[1] = (lp >= 0 && lp < rc->nlmpages && rc->lmpages[lp].srv) ? rc->lmpages[lp].srv : g_white_srv;
+                ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 2, srv);
+                ID3D11DeviceContext_Draw(g_ctx, rc->batches[bi].count, rc->batches[bi].first);
+            }
+        }
+        ID3D11DeviceContext_PSSetShader(g_ctx, g_ps3d, NULL, 0);
+        cur_nc = 0;
+        ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
+        ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_on, 0);
+        cur_xf = NULL;
+        set_world_rows(NULL);
+        continue;
+       }
        for (tpass = 0; tpass < 2; tpass++) {
         cur_add = 0;
         if (tpass == 1) {   /* translucent world surfaces: blended, depth-tested, no depth write */
@@ -4896,7 +4946,7 @@ static void render_world(const uint8_t *sd)
                     uint32_t c = rc->wmcol[bb];
                     tint[0] = ((c >> 16) & 255) / 255.0f; tint[1] = ((c >> 8) & 255) / 255.0f;
                     tint[2] = (c & 255) / 255.0f; tint[3] = (c >> 24) / 255.0f;
-                    add = rc->wmadd[bb];
+                    add = rc->wmadd[bb] & 1;
                 }
                 /* level surfaces keep their file alpha (the base-AVP2 sweep's grime overlays need it) */
                 fl[0] = (bb >= 0 && (uint32_t)bb < rc->nbsps && rc->wm[bb] == 1 && bt && !bt->has_alpha) ? 0.0f : 1.0f;
