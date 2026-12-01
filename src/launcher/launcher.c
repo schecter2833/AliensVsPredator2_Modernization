@@ -27,12 +27,13 @@ enum { GAME_NONE, GAME_AVP2, GAME_PH };
 
 enum {
     ID_PLAY = 100, ID_SAVE, ID_QUIT, ID_BROWSE,
-    ID_AVP2DIR, ID_WINDOWED, ID_RES, ID_VSYNC, ID_MAXFPS, ID_MOVIES, ID_VMFOV, ID_HDR, ID_FSR, ID_SHARPEN,
+    ID_AVP2DIR, ID_PHDIR, ID_BROWSEPH, ID_WINDOWED, ID_RES, ID_VSYNC, ID_MAXFPS, ID_MOVIES, ID_VMFOV, ID_HDR, ID_FSR, ID_SHARPEN,
     ID_SCOPE, ID_MOVEFIX, ID_MOUSEFIX, ID_HOSTSAFE, ID_PHFIXES, ID_BROWSERSAFE, ID_PVS, ID_EXTRA, ID_STATUS
 };
 
 typedef struct Settings {
     char avp2dir[MAX_PATH];
+    char phdir[MAX_PATH];   /* Primal Hunt's data, when the launcher's folder is a copy without the .rez files */
     int windowed, vsync, skipmovies, fsr, scope43, movefix, mousefix, hostsafe, phfixes, browsersafe, pvs;
     int maxfps, vmfov, hdr, sharpen;
     char res[32];       /* "" = as set in the game, else "WxH" */
@@ -41,7 +42,7 @@ typedef struct Settings {
 
 static HWND g_wnd, g_status;
 static HFONT g_font;
-static int g_game;
+static int g_game, g_ph_here;
 static char g_dir[MAX_PATH], g_ini[MAX_PATH];
 static Settings g_s;
 
@@ -66,6 +67,7 @@ static void ini_put_int(const char *key, int v) { char b[16]; sprintf(b, "%d", v
 static void load_settings(void)
 {
     ini_str("avp2dir", "C:\\Program Files (x86)\\Aliens vs. Predator 2", g_s.avp2dir, sizeof g_s.avp2dir);
+    ini_str("phdir", "C:\\Program Files (x86)\\Aliens versus Predator 2 - Primal Hunt", g_s.phdir, sizeof g_s.phdir);
     g_s.windowed = ini_int("windowed", 0);
     g_s.vsync = ini_int("vsync", 1);
     g_s.skipmovies = ini_int("skipmovies", 1);
@@ -88,6 +90,7 @@ static void load_settings(void)
 static void save_settings(void)
 {
     WritePrivateProfileStringA("avp2m", "avp2dir", g_s.avp2dir, g_ini);
+    WritePrivateProfileStringA("avp2m", "phdir", g_s.phdir, g_ini);
     ini_put_int("windowed", g_s.windowed);
     ini_put_int("vsync", g_s.vsync);
     ini_put_int("skipmovies", g_s.skipmovies);
@@ -185,6 +188,7 @@ static void read_controls(void)
     if (sel > 0) SendDlgItemMessageA(g_wnd, ID_RES, CB_GETLBTEXT, sel, (LPARAM)g_s.res);
     GetDlgItemTextA(g_wnd, ID_EXTRA, g_s.extra, sizeof g_s.extra);
     if (g_game == GAME_PH) GetDlgItemTextA(g_wnd, ID_AVP2DIR, g_s.avp2dir, sizeof g_s.avp2dir);
+    if (g_game == GAME_PH && !g_ph_here) GetDlgItemTextA(g_wnd, ID_PHDIR, g_s.phdir, sizeof g_s.phdir);
 }
 
 /* ---- starting the game ---- */
@@ -211,10 +215,15 @@ static int build_command(char *cmd, size_t n)
                     " -rez AVP2L.REZ -rez AVP2DLL.REZ -rez AVP2P.REZ -rez AVP2P1.REZ");
         if (file_exists(g_dir, "AVP2SP.REZ")) cat(cmd, n, " -rez AVP2SP.REZ");
         if (file_exists(g_dir, "AVP2P5.REZ")) cat(cmd, n, " -rez AVP2P5.REZ");
+        else if (file_exists(g_s.avp2dir, "AVP2P5.REZ")) cat(cmd, n, " -rez \"%s\\AVP2P5.REZ\"", g_s.avp2dir);   /* a test copy without it */
         cat(cmd, n, " +DisableMusic 0 +DisableSound 0");
     } else {
         /* as PLAY_PRIMAL_HUNT.bat: the order of the official Primal Hunt launcher (its avp2cmds.txt) */
-        const char *a = g_s.avp2dir;
+        const char *a = g_s.avp2dir, *p = g_ph_here ? g_dir : g_s.phdir;
+        if (!file_exists(p, "avp2x.rez")) {
+            MessageBoxA(g_wnd, "Primal Hunt's data (avp2x.rez) was not found in the Primal Hunt folder you gave.", APP_TITLE, MB_ICONWARNING);
+            return 0;
+        }
         if (!file_exists(a, "AVP2.rez")) {
             MessageBoxA(g_wnd, "Your AVP2 install was not found in the AVP2 folder you gave.\n"
                                "Primal Hunt needs the data of AVP2: choose the folder with AVP2.rez.", APP_TITLE, MB_ICONWARNING);
@@ -222,8 +231,9 @@ static int build_command(char *cmd, size_t n)
         }
         cat(cmd, n, " -rez \"%s\\AVP2.rez\" -rez \"%s\\sounds.rez\" -rez \"%s\\Alien.rez\" -rez \"%s\\Marine.rez\""
                     " -rez \"%s\\Predator.rez\" -rez \"%s\\Multi.rez\"", a, a, a, a, a, a);
-        cat(cmd, n, " -rez multi.rez -rez AVP2dll.rez -rez AVP2l.rez -rez dialogue.rez -rez avp2p.rez -rez avp2p1.rez"
-                    " -rez avp2x.rez +DisableMusic 0 +DisableSound 0 +EnableTripBuf 1 +DisableHardwareCursor 0");
+        cat(cmd, n, " -rez \"%s\\multi.rez\" -rez \"%s\\AVP2dll.rez\" -rez \"%s\\AVP2l.rez\" -rez \"%s\\dialogue.rez\""
+                    " -rez \"%s\\avp2p.rez\" -rez \"%s\\avp2p1.rez\" -rez \"%s\\avp2x.rez\"", p, p, p, p, p, p, p);
+        cat(cmd, n, " +DisableMusic 0 +DisableSound 0 +EnableTripBuf 1 +DisableHardwareCursor 0");
     }
     cat(cmd, n, " +windowed %d +NoMovies %d +RenderDll avp2m_d3d11.ren", g_s.windowed ? 1 : 0, g_s.skipmovies ? 1 : 0);
     if (g_s.res[0] && sscanf(g_s.res, "%ux%u", &w, &h) == 2)
@@ -271,18 +281,18 @@ static void play(void)
     PostQuitMessage(0);
 }
 
-static void browse(void)
+static void browse(int id_edit, const char *title)
 {
     BROWSEINFOA bi;
     LPITEMIDLIST id;
     char path[MAX_PATH];
     memset(&bi, 0, sizeof bi);
     bi.hwndOwner = g_wnd;
-    bi.lpszTitle = "Choose your Aliens versus Predator 2 folder (the one with AVP2.rez)";
+    bi.lpszTitle = title;
     bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
     id = SHBrowseForFolderA(&bi);
     if (!id) return;
-    if (SHGetPathFromIDListA(id, path)) SetDlgItemTextA(g_wnd, ID_AVP2DIR, path);
+    if (SHGetPathFromIDListA(id, path)) SetDlgItemTextA(g_wnd, id_edit, path);
     CoTaskMemFree(id);
 }
 
@@ -303,6 +313,13 @@ static void create_controls(void)
         add("EDIT", g_s.avp2dir, ES_AUTOHSCROLL | WS_TABSTOP, 12, y, 400, 23, ID_AVP2DIR);
         add("BUTTON", "Browse...", BS_PUSHBUTTON | WS_TABSTOP, 420, y, 88, 24, ID_BROWSE);
         y += 34;
+        if (!g_ph_here) {   /* a copy of the game's programs without its data */
+            label("Primal Hunt folder (with avp2x.rez):", 12, y, 300);
+            y += 22;
+            add("EDIT", g_s.phdir, ES_AUTOHSCROLL | WS_TABSTOP, 12, y, 400, 23, ID_PHDIR);
+            add("BUTTON", "Browse...", BS_PUSHBUTTON | WS_TABSTOP, 420, y, 88, 24, ID_BROWSEPH);
+            y += 34;
+        }
     }
     label("Resolution:", 12, y, 180);
     c = add("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, x2, y, 200, 300, ID_RES);
@@ -355,7 +372,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         case ID_PLAY: play(); return 0;
         case ID_SAVE: read_controls(); save_settings(); status("Settings saved."); return 0;
         case ID_QUIT: PostQuitMessage(0); return 0;
-        case ID_BROWSE: browse(); return 0;
+        case ID_BROWSE: browse(ID_AVP2DIR, "Choose your Aliens versus Predator 2 folder (the one with AVP2.rez)"); return 0;
+        case ID_BROWSEPH: browse(ID_PHDIR, "Choose your Primal Hunt folder (the one with avp2x.rez)"); return 0;
         }
         break;
     case WM_CLOSE: PostQuitMessage(0); return 0;
@@ -377,7 +395,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     if ((slash = strrchr(g_dir, '\\')) != NULL) *slash = 0;
     _snprintf(g_ini, sizeof g_ini, "%s\\avp2m_launcher.ini", g_dir);
     g_ini[sizeof g_ini - 1] = 0;
-    g_game = file_exists(g_dir, "avp2x.rez") ? GAME_PH : file_exists(g_dir, "AVP2.REZ") ? GAME_AVP2 : GAME_NONE;
+    g_ph_here = file_exists(g_dir, "avp2x.rez");
+    /* Primal Hunt: its data here, or a copy of its programs (phcli.dll is Primal Hunt's own) */
+    g_game = g_ph_here || file_exists(g_dir, "phcli.dll") ? GAME_PH : file_exists(g_dir, "AVP2.REZ") ? GAME_AVP2 : GAME_NONE;
     load_settings();
 
     memset(&ncm, 0, sizeof ncm);
@@ -392,7 +412,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     wc.lpszClassName = "avp2m_launcher";
     RegisterClassA(&wc);
-    r.bottom = g_game == GAME_PH ? 620 : 538;
+    r.bottom = g_game == GAME_PH ? (g_ph_here ? 620 : 676) : 538;
     AdjustWindowRect(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
     g_wnd = CreateWindowA("avp2m_launcher", APP_TITLE " " AVP2M_VERSION, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                           CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, inst, NULL);
