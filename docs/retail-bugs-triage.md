@@ -41,7 +41,7 @@ need its own loader, or Phase 4.
 
 | Bug | Where | Fix |
 |---|---|---|
-| A vision mode shows an old frame where the sky must be | Predator vision modes set `DrawSky 0`, so stock shows the previous frame through sky openings | **Our renderer: check it.** We clear and draw the sky ourselves, so it may already be fine. If not, fill sky openings with the void colour when the sky is off. |
+| A vision mode shows an old frame where the sky must be | Predator vision modes set `DrawSky 0`, so stock shows the previous frame through sky openings | **Not in our renderer.** It doesn't read `DrawSky` (the sky pass always runs), so the vision modes show the real sky, with the vision effect over it, and never a stale frame. If the intended look turns out to be a dark sky in those modes, a switch could fill the sky openings with black instead. Check in the game |
 | The turret recoil pushes the first-person weapon off by 0.95 on every axis | PH CShell `CameraMgrFX_RecoilUpdate` (0x10069E80) | `+=` → `*=`, one instruction |
 | The cloaked weapon's alpha floor writes the red channel | PH CShell `CWeaponModel::UpdateWeaponModel` (0x100B46C2) | Store to alpha, a few bytes |
 | A fading fog volume takes its blue for its red | PH Object.lto `VolumetricFog::OnUpdate` (0x1015B9E0) | One operand |
