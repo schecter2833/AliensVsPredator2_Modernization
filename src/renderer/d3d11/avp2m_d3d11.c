@@ -29,6 +29,7 @@
 #include "../../compat/host_safety.h"
 #include "../../compat/ph_fixes.h"
 #include "../../compat/browser_safety.h"
+#include "../../compat/unified_menu.h"
 #include "fsr.h"
 #include <stddef.h>
 #include <string.h>
@@ -5604,6 +5605,8 @@ static void hook_window_log(HWND h)
 }
 
 
+static void plain_log(const char *what);
+static int unified_on(void) { return cvar_int("avp2m_unified", 0); }
 static int __cdecl r_init(RenderInit *init)
 {
     D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0 };
@@ -5611,6 +5614,7 @@ static int __cdecl r_init(RenderInit *init)
     HRESULT hr;
 
     init->version = AVP2M_RENDER_VERSION;
+    avp2m_unified_watch(unified_on, plain_log);   /* before the client shell builds its menus */
     g_hwnd = (HWND)init->main_window;
     hook_window_log(g_hwnd);
     g_w = init->mode.width ? init->mode.width : 640;
@@ -6777,7 +6781,7 @@ static void __cdecl r_swap_buffers(uint32_t flags)
             on = cvar_int("avp2m_cursorhooks", 1) != 0;
             if (on) avp2m_cursor_hooks_init(cursor_log, cursor_map, NULL);
         }
-        if (now - last > 1000) { if (on) avp2m_hook_cursor_apis(); avp2m_screenpos_install(plain_log); avp2m_hook_game_clock(plain_log); avp2m_movement_fix(cvar_int("avp2m_movefix", 0), plain_log); avp2m_mouse_fix(cvar_int("avp2m_mousefix", 0), cvar_int("avp2m_mousegain", 200), plain_log); avp2m_host_safety(cvar_int("avp2m_hostsafety", 0), plain_log); avp2m_ph_fixes(cvar_int("avp2m_phfixes", 0), plain_log); avp2m_browser_safety(cvar_int("avp2m_browsersafety", 0), plain_log); ensure_mouse_front(); last = now; }
+        if (now - last > 1000) { if (on) avp2m_hook_cursor_apis(); avp2m_screenpos_install(plain_log); avp2m_hook_game_clock(plain_log); avp2m_movement_fix(cvar_int("avp2m_movefix", 0), plain_log); avp2m_mouse_fix(cvar_int("avp2m_mousefix", 0), cvar_int("avp2m_mousegain", 200), plain_log); avp2m_host_safety(cvar_int("avp2m_hostsafety", 0), plain_log); avp2m_ph_fixes(cvar_int("avp2m_phfixes", 0), plain_log); avp2m_browser_safety(cvar_int("avp2m_browsersafety", 0), plain_log); avp2m_unified_menu(cvar_int("avp2m_unified", 0), plain_log); ensure_mouse_front(); last = now; }
     }
     {   /* automated test runs: avp2m_quitafter N closes the game N seconds after the first frame */
         static DWORD t0;

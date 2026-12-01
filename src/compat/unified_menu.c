@@ -1,0 +1,266 @@
+/*
+ * One game: AvP2's three campaigns in Primal Hunt's single-player menu.
+ *
+ * Primal Hunt already loads all of AvP2's data (its launcher puts AvP2's .rez files first), and its game code
+ * plays AvP2's levels. What it lacks is the way there: its mission list and its menu know only its own three
+ * campaigns. The launcher supplies a merged Attributes\Missions.txt (Primal Hunt's 21 missions as shipped, then
+ * AvP2's 53 campaign missions as 21-73), so finishing an AvP2 level leads to the next one. This file adds the
+ * menu part, in PHCShell.dll in memory, with avp2m_unified 1 (which the launcher sets with the merged list):
+ *
+ *   - The single-player menu (CFolderSingle::Build) gets three more links before "Warp": AVP2 Marine, AVP2
+ *     Predator, AVP2 Alien. Their labels are string ids 47000-47005, which lithtech.exe's LoadStringA (cres.dll)
+ *     answers from here; the game's string table has no such text.
+ *   - Choosing one (CFolderSingle::OnCommand) remembers the AvP2 campaign and opens the same species folder as
+ *     Corporate / Predator / Predalien.
+ *   - While that folder has the focus (CFolderCampaignLevel::OnFocus), the species' campaign in the mission
+ *     manager (CMissionMgr +0x1178, 0x1FC bytes each) holds AvP2's seven chapters instead of Primal Hunt's, and
+ *     all chapters are shown (m_bShowAllMissions, +0xB3C): Primal Hunt's profile only records its own
+ *     campaigns' progress. Leaving the folder puts Primal Hunt's campaign back. "Launch" then starts the chapter
+ *     through the merged mission list, as for Primal Hunt's own.
+ *   - At the end of an AvP2 level, CInterfaceMgr::HandleMissionStatus would write the profile's progress of the
+ *     species (and, at a campaign's end, Primal Hunt's "game won" state) as if it were Primal Hunt's campaign. For
+ *     missions 21 and above (AvP2's) it is not called.
+ *
+ * Every patched place is checked first (call targets, vtable slots, the bytes around), for the PHCShell.dll of
+ * Primal Hunt 1.0.2.2. With the cvar 0 the hooks do exactly what the game did.
+ */
+#include <windows.h>
+#include <stdint.h>
+#include <string.h>
+#include "unified_menu.h"
+#include "cursor_hooks.h"
+#include "timing_fixes.h"
+
+/* PHCShell.dll RVAs (preferred base 0x10000000) */
+#define R_ADDLINK          0x00006FD0u   /* CBaseFolder::AddLink(stringId, cmd, helpId) */
+#define R_WARP_CALL        0x0002FE3Du   /* call AddLink for "Warp" in CFolderSingle::Build */
+#define R_SINGLE_VT        0x001AEA88u   /* CFolderSingle vtable */
+#define R_SINGLE_ONCMD     0x0002FE50u
+#define R_LEVEL_VT         0x001AD54Cu   /* CFolderCampaignLevel vtable */
+#define R_LEVEL_ONFOCUS    0x0000A1D0u
+#define R_STATUS_CALL      0x00041D0Cu   /* call HandleMissionStatus */
+#define R_STATUS           0x00041E00u
+#define R_MISSIONMGR       0x001F7B20u   /* g_pMissionMgr */
+#define OFF_CAMPAIGNS      0x1178
+#define CAMPAIGN_SIZE      0x1FC
+#define OFF_SPECIES        0xAAC          /* CFolderCampaignLevel::m_Species */
+#define OFF_SHOWALL        0xB3C          /* CFolderCampaignLevel::m_bShowAllMissions */
+#define OFF_PREVMISSION    0x342FC        /* CInterfaceMgr::m_nPrevMissionId */
+#define PH_MISSIONS        21             /* Primal Hunt's own Mission0..20 come first in the merged list */
+
+#define ID_LABEL           47000          /* 47000-47002 labels, 47003-47005 help */
+#define CMD_BASE           0x7A00         /* our commands: CMD_BASE + the stock command (0x13 Marine, 0x14 Predator, 0x15 Alien) */
+
+enum { ALIEN = 0, MARINE = 1, PREDATOR = 2 };
+
+typedef struct { int32_t name_id, desc_id; char world[64]; } MissionStart;
+typedef struct { int32_t n; MissionStart m[7]; } Campaign;
+
+/* Attributes\Missions.txt of AvP2 1.0.9.6: [CampaignAlien], [CampaignMarine], [CampaignPredator] */
+static const Campaign k_avp2[3] = {
+    { 7, { { 2500, 2600, "Worlds\\SinglePlayer\\A_Open" }, { 2501, 2601, "Worlds\\SinglePlayer\\a2s1" },
+           { 2502, 2602, "Worlds\\SinglePlayer\\a3s1" }, { 2503, 2603, "Worlds\\SinglePlayer\\a4_open" },
+           { 2504, 2604, "Worlds\\SinglePlayer\\a5s1" }, { 2505, 2605, "Worlds\\SinglePlayer\\a6s1" },
+           { 2506, 2606, "Worlds\\SinglePlayer\\a7s1" } } },
+    { 7, { { 2510, 2610, "Worlds\\SinglePlayer\\m_open" }, { 2511, 2611, "Worlds\\SinglePlayer\\m2s1" },
+           { 2512, 2612, "Worlds\\SinglePlayer\\m3_open" }, { 2513, 2613, "Worlds\\SinglePlayer\\M4_Open" },
+           { 2514, 2614, "Worlds\\SinglePlayer\\m5s1" }, { 2515, 2615, "Worlds\\SinglePlayer\\m6s1" },
+           { 2516, 2616, "Worlds\\SinglePlayer\\m7s1" } } },
+    { 7, { { 2520, 2620, "Worlds\\SinglePlayer\\p_open" }, { 2521, 2621, "Worlds\\SinglePlayer\\p2s1" },
+           { 2522, 2622, "Worlds\\SinglePlayer\\p3s1" }, { 2523, 2623, "Worlds\\SinglePlayer\\p4s1" },
+           { 2524, 2624, "Worlds\\SinglePlayer\\p5s1" }, { 2525, 2625, "Worlds\\SinglePlayer\\p6s1" },
+           { 2526, 2626, "Worlds\\SinglePlayer\\p7s1" } } },
+};
+
+static const char *const k_text[6] = {
+    "AVP2 Marine", "AVP2 Predator", "AVP2 Alien",
+    "The original Aliens versus Predator 2 Marine campaign",
+    "The original Aliens versus Predator 2 Predator campaign",
+    "The original Aliens versus Predator 2 Alien campaign",
+};
+
+typedef void *(__attribute__((thiscall)) *AddLinkFn)(void *folder, int32_t str, uint32_t cmd, int32_t help);
+typedef uint32_t (__attribute__((thiscall)) *OnCommandFn)(void *folder, uint32_t cmd, uint32_t p1, uint32_t p2);
+typedef void (__attribute__((thiscall)) *OnFocusFn)(void *folder, int32_t focus);
+typedef int32_t (__attribute__((thiscall)) *StatusFn)(void *imgr);
+typedef int (WINAPI *LoadStringAFn)(HINSTANCE, UINT, LPSTR, int);
+
+static uint8_t *g_cs;                /* PHCShell.dll base */
+static AddLinkFn g_addlink;
+static OnCommandFn g_oncmd;
+static OnFocusFn g_onfocus;
+static StatusFn g_status;
+static LoadStringAFn g_loadstring;
+static volatile int g_on;
+static int g_species = -1;           /* the AvP2 campaign chosen in the menu, or -1 */
+static int g_swapped = -1;           /* species whose campaign holds AvP2's now */
+static Campaign g_saved;
+static int32_t g_saved_showall;
+static void (*g_log)(const char *);
+
+static int WINAPI my_loadstring(HINSTANCE inst, UINT id, LPSTR buf, int n)
+{
+    if (id >= ID_LABEL && id < ID_LABEL + 6 && buf && n > 0) {
+        const char *t = k_text[id - ID_LABEL];
+        int l = (int)strlen(t);
+        if (l > n - 1) l = n - 1;
+        memcpy(buf, t, l);
+        buf[l] = 0;
+        return l;
+    }
+    return g_loadstring(inst, id, buf, n);
+}
+
+/* In place of AddLink("Warp") in CFolderSingle::Build: our three links first. */
+static void *__attribute__((thiscall)) my_warp_link(void *folder, int32_t str, uint32_t cmd, int32_t help)
+{
+    if (g_on) {
+        static const uint32_t stock[3] = { 0x13, 0x14, 0x15 };   /* Marine, Predator, Alien */
+        static const int32_t fx[3] = { 1, 2, 3 };                  /* the species picture (Param1), as the stock links */
+        int i;
+        for (i = 0; i < 3; i++) {
+            uint8_t *c = (uint8_t *)g_addlink(folder, ID_LABEL + i, CMD_BASE + stock[i], ID_LABEL + 3 + i);
+            if (c) *(int32_t *)(c + 0xC) = fx[i];
+        }
+    }
+    return g_addlink(folder, str, cmd, help);
+}
+
+static uint32_t __attribute__((thiscall)) my_oncmd(void *folder, uint32_t cmd, uint32_t p1, uint32_t p2)
+{
+    if (cmd >= CMD_BASE + 0x13 && cmd <= CMD_BASE + 0x15) {
+        static const int species[3] = { MARINE, PREDATOR, ALIEN };
+        g_species = species[cmd - CMD_BASE - 0x13];
+        return g_oncmd(folder, cmd - CMD_BASE, p1, p2);
+    }
+    if (cmd >= 0x13 && cmd <= 0x15) g_species = -1;
+    return g_oncmd(folder, cmd, p1, p2);
+}
+
+static Campaign *campaign_of(int species)
+{
+    uint8_t *mm = *(uint8_t **)(g_cs + R_MISSIONMGR);
+    if (!mm || species < 0 || species > 2) return NULL;
+    return (Campaign *)(mm + OFF_CAMPAIGNS + species * CAMPAIGN_SIZE);
+}
+
+static void restore(uint8_t *folder)
+{
+    Campaign *c;
+    if (g_swapped < 0) return;
+    if ((c = campaign_of(g_swapped)) != NULL) memcpy(c, &g_saved, sizeof g_saved);
+    if (folder) *(int32_t *)(folder + OFF_SHOWALL) = g_saved_showall;
+    g_swapped = -1;
+}
+
+static void __attribute__((thiscall)) my_onfocus(void *folder, int32_t focus)
+{
+    uint8_t *f = (uint8_t *)folder;
+    if (focus) {
+        int sp = *(int32_t *)(f + OFF_SPECIES);
+        Campaign *c;
+        restore(f);
+        if (g_on && g_species >= 0 && g_species == sp && (c = campaign_of(sp)) != NULL) {
+            memcpy(&g_saved, c, sizeof g_saved);
+            memcpy(c, &k_avp2[sp], sizeof *c);
+            g_saved_showall = *(int32_t *)(f + OFF_SHOWALL);
+            *(int32_t *)(f + OFF_SHOWALL) = 1;
+            g_swapped = sp;
+        }
+        g_onfocus(folder, focus);
+    } else {
+        g_onfocus(folder, focus);
+        restore(f);
+    }
+}
+
+static int32_t __attribute__((thiscall)) my_status(void *imgr)
+{
+    if (g_on && *(int32_t *)((uint8_t *)imgr + OFF_PREVMISSION) >= PH_MISSIONS) return 0;   /* an AvP2 mission */
+    return g_status(imgr);
+}
+
+static uint8_t *call_target(uint8_t *at) { return at + 5 + *(int32_t *)(at + 1); }
+
+static void put_call(uint8_t *at, void *fn)
+{
+    DWORD old;
+    if (!VirtualProtect(at, 5, PAGE_EXECUTE_READWRITE, &old)) return;
+    *(int32_t *)(at + 1) = (int32_t)((uint8_t *)fn - (at + 5));
+    VirtualProtect(at, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, 5);
+}
+
+static void put_slot(void **slot, void *fn)
+{
+    DWORD old;
+    if (!VirtualProtect(slot, 4, PAGE_READWRITE, &old)) return;
+    *slot = fn;
+    VirtualProtect(slot, 4, old, &old);
+}
+
+static int sites_ok(uint8_t *b)
+{
+    static const uint8_t warp_pre[] = { 0x68, 0x89, 0x00, 0x00, 0x00, 0x6A, 0x11, 0x6A, 0x11, 0x8B, 0xCE, 0xE8 };
+    uint8_t *w = b + R_WARP_CALL, *s = b + R_STATUS_CALL;
+    void **vs = (void **)(b + R_SINGLE_VT), **vl = (void **)(b + R_LEVEL_VT);
+    if (IsBadReadPtr(w - 11, 16) || IsBadReadPtr(s - 2, 7) || IsBadReadPtr(vs, 8) || IsBadReadPtr(vl, 44)) return 0;
+    return !memcmp(w - 11, warp_pre, sizeof warp_pre) && call_target(w) == b + R_ADDLINK
+        && s[-2] == 0x8B && s[-1] == 0xCE && s[0] == 0xE8 && call_target(s) == b + R_STATUS
+        && (uint8_t *)vs[1] == b + R_SINGLE_ONCMD && (uint8_t *)vl[10] == b + R_LEVEL_ONFOCUS;
+}
+
+/* CFolderSingle::Build runs when the client shell sets up its menus, right after the engine loads cshell.dll,
+   before the first frame: the hooks must be in by then. lithtech.exe's LoadLibraryA is watched for it. */
+static HMODULE (WINAPI *g_loadlib)(LPCSTR);
+static int (*g_get_on)(void);
+static HMODULE WINAPI my_loadlib(LPCSTR name)
+{
+    HMODULE m = g_loadlib(name);
+    if (m && g_get_on && GetProcAddress(m, "GetClientShellFunctions")) avp2m_unified_menu(g_get_on(), g_log);
+    return m;
+}
+
+void avp2m_unified_watch(int (*get_on)(void), void (*log)(const char *))
+{
+    g_get_on = get_on;
+    g_log = log;
+    if (avp2m_engine_build() != 1 || g_loadlib) return;
+    avp2m_patch_import(GetModuleHandleA(NULL), "KERNEL32.dll", "LoadLibraryA", (void *)my_loadlib, (void **)&g_loadlib);
+    if (GetModuleHandleA("cshell.dll")) avp2m_unified_menu(get_on(), log);   /* already loaded */
+}
+
+void avp2m_unified_menu(int on, void (*log)(const char *))
+{
+    static HMODULE told;
+    HMODULE m;
+    uint8_t *b;
+    g_on = on != 0;
+    g_log = log;
+    if (!on || avp2m_engine_build() != 1) return;   /* Primal Hunt's game code only */
+    m = GetModuleHandleA("cshell.dll");
+    if (!m) return;
+    b = (uint8_t *)m;
+    if (b == g_cs) return;                           /* done for this load */
+    if (!sites_ok(b)) {
+        if (log && told != m) log("unified menu: PHCShell.dll not recognised, AVP2 campaigns not added");
+        told = m;
+        return;
+    }
+    if (!g_loadstring &&
+        !avp2m_patch_import(GetModuleHandleA(NULL), "USER32.dll", "LoadStringA", (void *)my_loadstring, (void **)&g_loadstring)) {
+        if (log) log("unified menu: could not hook LoadStringA, AVP2 campaigns not added");
+        return;
+    }
+    g_cs = b;
+    g_species = g_swapped = -1;
+    g_addlink = (AddLinkFn)(void *)(b + R_ADDLINK);
+    g_status = (StatusFn)(void *)(b + R_STATUS);
+    g_oncmd = (OnCommandFn)((void **)(b + R_SINGLE_VT))[1];
+    g_onfocus = (OnFocusFn)((void **)(b + R_LEVEL_VT))[10];
+    put_call(b + R_WARP_CALL, (void *)my_warp_link);
+    put_call(b + R_STATUS_CALL, (void *)my_status);
+    put_slot(&((void **)(b + R_SINGLE_VT))[1], (void *)my_oncmd);
+    put_slot(&((void **)(b + R_LEVEL_VT))[10], (void *)my_onfocus);
+    if (log) log("unified menu: AVP2 Marine, Predator and Alien campaigns added to the single-player menu (avp2m_unified)");
+}
