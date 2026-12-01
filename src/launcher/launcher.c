@@ -28,13 +28,13 @@ enum { GAME_NONE, GAME_AVP2, GAME_PH };
 enum {
     ID_PLAY = 100, ID_SAVE, ID_QUIT, ID_BROWSE,
     ID_AVP2DIR, ID_PHDIR, ID_BROWSEPH, ID_WINDOWED, ID_RES, ID_VSYNC, ID_MAXFPS, ID_MOVIES, ID_VMFOV, ID_HDR, ID_FSR, ID_SHARPEN,
-    ID_SCOPE, ID_MOVEFIX, ID_MOUSEFIX, ID_HOSTSAFE, ID_PHFIXES, ID_BROWSERSAFE, ID_PVS, ID_EXTRA, ID_STATUS
+    ID_SCOPE, ID_MOVEFIX, ID_MOUSEFIX, ID_HOSTSAFE, ID_PHFIXES, ID_BROWSERSAFE, ID_PVS, ID_UNIFIED, ID_EXTRA, ID_STATUS
 };
 
 typedef struct Settings {
     char avp2dir[MAX_PATH];
     char phdir[MAX_PATH];   /* Primal Hunt's data, when the launcher's folder is a copy without the .rez files */
-    int windowed, vsync, skipmovies, fsr, scope43, movefix, mousefix, hostsafe, phfixes, browsersafe, pvs;
+    int windowed, vsync, skipmovies, fsr, scope43, movefix, mousefix, hostsafe, phfixes, browsersafe, pvs, unified;
     int maxfps, vmfov, hdr, sharpen;
     char res[32];       /* "" = as set in the game, else "WxH" */
     char extra[512];
@@ -83,6 +83,7 @@ static void load_settings(void)
     g_s.phfixes = ini_int("phfixes", 0);
     g_s.browsersafe = ini_int("browsersafety", 0);
     g_s.pvs = ini_int("pvs", 0);
+    g_s.unified = ini_int("unified", 1);
     ini_str("resolution", "", g_s.res, sizeof g_s.res);
     ini_str("extra", "", g_s.extra, sizeof g_s.extra);
 }
@@ -106,6 +107,7 @@ static void save_settings(void)
     ini_put_int("phfixes", g_s.phfixes);
     ini_put_int("browsersafety", g_s.browsersafe);
     ini_put_int("pvs", g_s.pvs);
+    ini_put_int("unified", g_s.unified);
     WritePrivateProfileStringA("avp2m", "resolution", g_s.res, g_ini);
     WritePrivateProfileStringA("avp2m", "extra", g_s.extra, g_ini);
 }
@@ -178,6 +180,7 @@ static void read_controls(void)
     g_s.browsersafe = get_check(ID_BROWSERSAFE);
     if (g_game == GAME_PH) g_s.phfixes = get_check(ID_PHFIXES);
     g_s.pvs = get_check(ID_PVS);
+    if (g_game == GAME_PH) g_s.unified = get_check(ID_UNIFIED);
     g_s.maxfps = get_int(ID_MAXFPS, 0, 1000);
     g_s.vmfov = get_int(ID_VMFOV, 0, 100);
     g_s.sharpen = get_int(ID_SHARPEN, 0, 100);
@@ -233,6 +236,20 @@ static int build_command(char *cmd, size_t n)
                     " -rez \"%s\\Predator.rez\" -rez \"%s\\Multi.rez\"", a, a, a, a, a, a);
         cat(cmd, n, " -rez \"%s\\multi.rez\" -rez \"%s\\AVP2dll.rez\" -rez \"%s\\AVP2l.rez\" -rez \"%s\\dialogue.rez\""
                     " -rez \"%s\\avp2p.rez\" -rez \"%s\\avp2p1.rez\" -rez \"%s\\avp2x.rez\"", p, p, p, p, p, p, p);
+        if (g_s.unified) {
+            /* One game: AVP2's three campaigns beside Primal Hunt's.  avp2m_merge holds the merged
+               mission list and menu models, read last so they win over both games' own files. */
+            char m[MAX_PATH * 2];
+            DWORD at;
+            _snprintf(m, sizeof m, "%s\\avp2m_merge", g_dir); m[sizeof m - 1] = 0;
+            at = GetFileAttributesA(m);
+            if (at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY)) {
+                MessageBoxA(g_wnd, "The AVP2 campaigns need the avp2m_merge folder next to the launcher.\n"
+                                   "Untick \"AVP2 campaigns in the Primal Hunt menu\" to play Primal Hunt alone.", APP_TITLE, MB_ICONWARNING);
+                return 0;
+            }
+            cat(cmd, n, " -rez \"%s\"", m);
+        }
         cat(cmd, n, " +DisableMusic 0 +DisableSound 0 +EnableTripBuf 1 +DisableHardwareCursor 0");
     }
     cat(cmd, n, " +windowed %d +NoMovies %d +RenderDll avp2m_d3d11.ren", g_s.windowed ? 1 : 0, g_s.skipmovies ? 1 : 0);
@@ -241,6 +258,7 @@ static int build_command(char *cmd, size_t n)
     cat(cmd, n, " +avp2m_vsync %d +avp2m_maxfps %d +avp2m_vmfov %d +avp2m_hdr %d +avp2m_fsr %d +avp2m_sharpen %d"
                 " +avp2m_scope43 %d +avp2m_movefix %d +avp2m_mousefix %d +avp2m_hostsafety %d +avp2m_phfixes %d +avp2m_browsersafety %d +avp2m_pvs %d",
         g_s.vsync, g_s.maxfps, g_s.vmfov, g_s.hdr, g_s.fsr, g_s.sharpen, g_s.scope43, g_s.movefix, g_s.mousefix, g_s.hostsafe, g_game == GAME_PH ? g_s.phfixes : 0, g_s.browsersafe, g_s.pvs);
+    if (g_game == GAME_PH && g_s.unified) cat(cmd, n, " +avp2m_unified 1");
     if (g_s.extra[0]) cat(cmd, n, " %s", g_s.extra);
     return 1;
 }
@@ -352,7 +370,9 @@ static void create_controls(void)
     check("Safer hosting: only you run console commands, refused players kicked", 24, y, 484, ID_HOSTSAFE, g_s.hostsafe); y += 26;
     check("Safer server list: cut over-long server names and texts", 24, y, 484, ID_BROWSERSAFE, g_s.browsersafe); y += 26;
     if (g_game == GAME_PH) { check("Primal Hunt game bug fixes (recoil, cloak, fog, turrets)", 24, y, 484, ID_PHFIXES, g_s.phfixes); y += 26; }
-    check("Draw only what the level's visibility reaches (PVS)", 24, y, 484, ID_PVS, g_s.pvs); y += 30;
+    check("Draw only what the level's visibility reaches (PVS)", 24, y, 484, ID_PVS, g_s.pvs); y += 26;
+    if (g_game == GAME_PH) { check("AVP2 campaigns in the Primal Hunt menu (one game)", 24, y, 484, ID_UNIFIED, g_s.unified); y += 26; }
+    y += 4;
     label("Extra command line:", 12, y, 180);
     add("EDIT", g_s.extra, ES_AUTOHSCROLL | WS_TABSTOP, x2, y, 308, 23, ID_EXTRA);
     y += 36;
@@ -412,7 +432,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     wc.lpszClassName = "avp2m_launcher";
     RegisterClassA(&wc);
-    r.bottom = g_game == GAME_PH ? (g_ph_here ? 620 : 676) : 538;
+    r.bottom = g_game == GAME_PH ? (g_ph_here ? 646 : 702) : 538;
     AdjustWindowRect(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
     g_wnd = CreateWindowA("avp2m_launcher", APP_TITLE " " AVP2M_VERSION, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                           CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, inst, NULL);
