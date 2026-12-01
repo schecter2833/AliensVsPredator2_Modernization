@@ -88,6 +88,7 @@ static uint32_t g_tw = 640, g_xoff = 0;
 static int g_widescreen = 1;
 static int g_wm_vis = 1;
 static int g_wm_strict = 1;   /* hide every world model the engine did not report visible */
+static int g_sky_portal = 1;     /* cvar avp2m_skyportal (level load): sky portals write depth so nothing behind them shows */
 static int g_world_trans = 1;   /* cvar avp2m_worldtrans (read at level load): blend SURF_TRANSPARENT surfaces */
 static int g_light_anims = 1;   /* cvar avp2m_wmvis: 0 draws every world model BSP (old behaviour) */
 static uint32_t g_last_clear;   /* last screen clear colour (RGB), diagnostics */
@@ -202,7 +203,8 @@ static int g_lm_fullbright;       /* engine console variable LMFullBright (alien
 static int g_invert_hack;         /* engine console variable InvertHack (alien Hunting vision): the scene is inverted at the end */
 static int g_fog_sqrt = 1;        /* cvar avp2m_fogsqrt: stock passes the fog colour through sqrt(c / 512) (d3d_PackSqrtRGB) */
 static ID3D11BlendState *g_blend_invert;   /* INVDESTCOLOR / ZERO, stock d3d_DrawLightScalePoly under InvertHack */
-static ID3D11BlendState *g_blend_override; /* flush_batch uses this instead of g_blend[] when set */
+static ID3D11BlendState *g_blend_override;
+static ID3D11BlendState *g_blend_nocolor;  /* depth only (sky portals) */ /* flush_batch uses this instead of g_blend[] when set */
 static float g_fog[12];           /* FogR, G, B, NearZ, FarZ, VFog, VFogMax, VFogMinY, MaxY, MinYVal, MaxYVal, Density */
 static const char *cvar_string(const char *name);
 static int cvar_int(const char *name, int def);
@@ -281,7 +283,7 @@ static int g_mdl_cull = 1;    /* cvar avp2m_mdlcull: cull back faces of all mode
 static int g_level_frame;     /* a level scene (draw mode 1) was rendered since the last present */
 static int g_menu_zoom = -1;  /* cvar avp2m_menuzoom: scale the game's 640x480 menus to the window height */  /* cvar avp2m_twincull: 0 off, 1 cull CCW-wound (stock D3DCULL_CCW), 2 cull CW-wound */
 
-typedef struct DrawBatch { RTexture *tex; void *shared; int lmpage; int bsp; UINT first, count; int trans; int tool; float bmin[3], bmax[3]; } DrawBatch;
+typedef struct DrawBatch { RTexture *tex; void *shared; int lmpage; int bsp; UINT first, count; int trans; int tool; int portal; float bmin[3], bmax[3]; } DrawBatch;
 
 /* Lightmap atlas pages (built per world at load). */
 #define LM_PAGE 2048
@@ -346,6 +348,7 @@ static ID3D11Buffer       *g_cb3d, *g_cbdl;
 static ID3D11Texture2D    *g_depth_tex;
 static ID3D11DepthStencilView *g_dsv;
 static ID3D11DepthStencilState *g_ds_on, *g_ds_off;
+static ID3D11DepthStencilState *g_ds_st, *g_ds_portal2;   /* depth + stencil write (portals ref 1, level ref 0); portal depth reset */
 
 static int g_in3d, g_in_opt2d;
 static int g_opt_blend = OPT2D_ALPHA;
@@ -663,6 +666,21 @@ static int create_objects(void)
         ID3D11Device_CreateDepthStencilState(g_dev, &dd, &g_ds_test);
         dd.DepthEnable = FALSE;
         ID3D11Device_CreateDepthStencilState(g_dev, &dd, &g_ds_off);
+        dd.DepthEnable = TRUE;
+        dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+        dd.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+        dd.StencilEnable = TRUE;
+        dd.StencilReadMask = dd.StencilWriteMask = 0xFF;
+        dd.FrontFace.StencilFunc = D3D11_COMPARISON_ALWAYS;
+        dd.FrontFace.StencilPassOp = D3D11_STENCIL_OP_REPLACE;
+        dd.FrontFace.StencilFailOp = dd.FrontFace.StencilDepthFailOp = D3D11_STENCIL_OP_KEEP;
+        dd.BackFace = dd.FrontFace;
+        ID3D11Device_CreateDepthStencilState(g_dev, &dd, &g_ds_st);
+        dd.DepthFunc = D3D11_COMPARISON_ALWAYS;
+        dd.FrontFace.StencilFunc = D3D11_COMPARISON_EQUAL;
+        dd.FrontFace.StencilPassOp = D3D11_STENCIL_OP_KEEP;
+        dd.BackFace = dd.FrontFace;
+        ID3D11Device_CreateDepthStencilState(g_dev, &dd, &g_ds_portal2);
     }
 
     memset(&sd, 0, sizeof sd);
@@ -709,6 +727,13 @@ static int create_objects(void)
         d.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
         d.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
         ID3D11Device_CreateBlendState(g_dev, &d, &g_blend_invert);
+        d.RenderTarget[0].BlendEnable = FALSE;
+        d.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+        d.RenderTarget[0].DestBlend = D3D11_BLEND_ZERO;
+        d.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+        d.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
+        d.RenderTarget[0].RenderTargetWriteMask = 0;
+        ID3D11Device_CreateBlendState(g_dev, &d, &g_blend_nocolor);
     }
 
     memset(&td, 0, sizeof td);
@@ -863,6 +888,7 @@ static void release_device(void)
     SAFE_RELEASE(g_white_tex, ID3D11Texture2D);
     for (i = 0; i < OPT2D_BLEND_COUNT; i++) SAFE_RELEASE(g_blend[i], ID3D11BlendState);
     SAFE_RELEASE(g_blend_invert, ID3D11BlendState);
+    SAFE_RELEASE(g_blend_nocolor, ID3D11BlendState);
     SAFE_RELEASE(g_rast, ID3D11RasterizerState);
     SAFE_RELEASE(g_rast_cull[0], ID3D11RasterizerState);
     SAFE_RELEASE(g_rast_cull[1], ID3D11RasterizerState);
@@ -886,6 +912,8 @@ static void release_device(void)
     SAFE_RELEASE(g_depth_tex, ID3D11Texture2D);
     SAFE_RELEASE(g_ds_on, ID3D11DepthStencilState);
     SAFE_RELEASE(g_ds_off, ID3D11DepthStencilState);
+    SAFE_RELEASE(g_ds_st, ID3D11DepthStencilState);
+    SAFE_RELEASE(g_ds_portal2, ID3D11DepthStencilState);
     SAFE_RELEASE(g_cb3d, ID3D11Buffer);
     SAFE_RELEASE(g_cbdl, ID3D11Buffer);
     SAFE_RELEASE(g_layout3d, ID3D11InputLayout);
@@ -2111,7 +2139,7 @@ static void lm_release(RenderContext *rc)
     rc->nlmpages = 0;
 }
 
-typedef struct BuildTri { int bsp; RTexture *tex; int lmpage; WVertex v[3]; uint32_t col[3]; int dyn; uint8_t corner[3]; uint8_t trans; uint8_t tool; } BuildTri;
+typedef struct BuildTri { int bsp; RTexture *tex; int lmpage; WVertex v[3]; uint32_t col[3]; int dyn; uint8_t corner[3]; uint8_t trans; uint8_t tool; uint8_t portal; } BuildTri;
 
 static int cmp_tri(const void *a, const void *b)
 {
@@ -2120,6 +2148,7 @@ static int cmp_tri(const void *a, const void *b)
     if (p->bsp != q->bsp) return p->bsp - q->bsp;
     if (p->trans != q->trans) return (int)p->trans - (int)q->trans;
     if (p->tool != q->tool) return (int)p->tool - (int)q->tool;
+    if (p->portal != q->portal) return (int)p->portal - (int)q->portal;
     if (x != y) return x < y ? -1 : 1;
     return (p->lmpage > q->lmpage) - (p->lmpage < q->lmpage);
 }
@@ -2165,7 +2194,7 @@ static void build_world(RenderContext *rc)
 {
     const uint8_t *world = (const uint8_t *)rc->world;
     const uint8_t *list, *vis_bsp = NULL;
-    int bsp_trans = 0;
+    int bsp_trans = 0, portal = 0;
     float probe_x = (float)cvar_int("avp2m_probex", 0), probe_y = (float)cvar_int("avp2m_probey", 0),
           probe_z = (float)cvar_int("avp2m_probez", 0), probe_r = (float)cvar_int("avp2m_prober", 0);
     uint32_t nprobe = 0;
@@ -2178,6 +2207,7 @@ static void build_world(RenderContext *rc)
     int draw_untextured = cvar_int("avp2m_untextured", 0);   /* 1: draw texture-less surfaces white */
     g_shadow_lm = cvar_int("avp2m_shadowlm", 3);
     g_world_trans = cvar_int("avp2m_worldtrans", 1);
+    g_sky_portal = cvar_int("avp2m_skyportal", 1);
     g_shadow_first = cvar_int("avp2m_shadowfirst", 0);
     g_gen_mips = cvar_int("avp2m_genmips", 1);
     g_twin_cull = cvar_int("avp2m_twincull", 1);
@@ -2415,7 +2445,14 @@ static void build_world(RenderContext *rc)
                          (sflags & SURF_SKY) ? " SKY-skipped" : (sflags & SURF_INVISIBLE) ? " INVISIBLE-skipped" : "");
                 }
             }
-            if (sflags & (SURF_INVISIBLE | SURF_SKY)) { hidden++; continue; }
+            portal = 0;
+            if (sflags & SURF_INVISIBLE) { hidden++; continue; }
+            if (sflags & SURF_SKY) {
+                /* sky portals: stock shows the sky through them and nothing that lies behind (outside the level);
+                   they are kept as depth-only surfaces drawn before the level (avp2m_skyportal) */
+                if (!g_sky_portal || (RD32(bsp, 0x48) & 0x02)) { hidden++; continue; }
+                portal = 1;
+            }
             {   /* diagnostics: polygons whose texture coordinates are all the same (texture shows as one colour) */
                 static int dglog;
                 static const void *dgw;
@@ -2441,7 +2478,9 @@ static void build_world(RenderContext *rc)
             }
             covered = 0;
             borrow = NULL;
-            if (g_visbsp_mode == 5) {
+            if (portal) {
+                /* every copy is kept: depth only, duplicates do no harm */
+            } else if (g_visbsp_mode == 5) {
                 /* avp2m_visbsp 5: as stock in play, the level's own BSPs (main world, terrain, VisBSP) draw only
                    the polygons the VisBSP's leaves list; world models (0x02) draw as before */
                 if ((RD32(bsp, 0x48) & 0x3C) && !(RD32(bsp, 0x48) & 0x02)) {
@@ -2659,7 +2698,8 @@ static void build_world(RenderContext *rc)
                 tris[n].trans = g_world_trans == 2 ? bsp_trans : (sflags & SURF_TRANSPARENT) && g_world_trans ? 1 : 0;
                 /* no shading bit at all (not lightmapped, vertex-lit, flat or fullbright): editor tool
                    brushes such as the OCCLUDER walls in PH exh3s2; hidden outside the sky */
-                tris[n].tool = (sflags & (0x20 | 0x40 | SURF_LIGHTMAP | 0x800 | 0x1000)) ? 0 : 1;
+                tris[n].portal = (uint8_t)portal;
+                tris[n].tool = portal ? 0 : (sflags & (0x20 | 0x40 | SURF_LIGHTMAP | 0x800 | 0x1000)) ? 0 : 1;
                 tris[n].corner[0] = 0; tris[n].corner[1] = (uint8_t)k; tris[n].corner[2] = (uint8_t)(k + 1);
                 tris[n].col[0] = lmpage >= 0 ? 0xFF000000u : have_vc ? vcols[0] : unlit_full ? 0x00FFFFFFu : 0x00808080u;
                 tris[n].col[1] = lmpage >= 0 ? 0xFF000000u : have_vc ? vcols[k] : unlit_full ? 0x00FFFFFFu : 0x00808080u;
@@ -2752,8 +2792,10 @@ static void build_world(RenderContext *rc)
                     rc->batches[rc->nbatches - 1].lmpage != tris[i].lmpage ||
                     rc->batches[rc->nbatches - 1].bsp != tris[i].bsp ||
                     rc->batches[rc->nbatches - 1].trans != (int)tris[i].trans ||
-                    rc->batches[rc->nbatches - 1].tool != (int)tris[i].tool) {
+                    rc->batches[rc->nbatches - 1].tool != (int)tris[i].tool ||
+                    rc->batches[rc->nbatches - 1].portal != (int)tris[i].portal) {
                     rc->batches[rc->nbatches].tool = tris[i].tool;
+                    rc->batches[rc->nbatches].portal = tris[i].portal;
                     rc->batches[rc->nbatches].bsp = tris[i].bsp;
                     rc->batches[rc->nbatches].trans = tris[i].trans;
                     rc->batches[rc->nbatches].tex = tris[i].tex;
@@ -4901,7 +4943,7 @@ static void render_world(const uint8_t *sd)
         if (pass == 0) {
             write_camera(skypos, rot, xfov, yfov, 1.0f, 200000.0f, hdr_on, sr, su, sf);
         } else if (nsky) {
-            ID3D11DeviceContext_ClearDepthStencilView(g_ctx, g_dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+            ID3D11DeviceContext_ClearDepthStencilView(g_ctx, g_dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
             write_camera(pos, rot, xfov, yfov, nearz, farz, hdr_on, r, u, f);
         }
         if (pass == 1) write_dlights(pos, 1);
@@ -4952,7 +4994,7 @@ static void render_world(const uint8_t *sd)
                 ID3D11ShaderResourceView *srv[2];
                 int bb = rc->batches[bi].bsp, lp = rc->batches[bi].lmpage, want;
                 const RTexture *bt;
-                if (bb < 0 || (uint32_t)bb >= rc->nbsps || rc->sky[bb] != so + 1) continue;
+                if (bb < 0 || (uint32_t)bb >= rc->nbsps || rc->sky[bb] != so + 1 || rc->batches[bi].portal) continue;
                 if (rc->batches[bi].tool && g_wm_vis) continue;
                 want = (rc->wmadd[bb] & 2) ? ((rc->wmadd[bb] & 1) ? 2 : 1) : 0;
                 if (want != mode) {
@@ -4981,6 +5023,32 @@ static void render_world(const uint8_t *sd)
         set_world_rows(NULL);
         continue;
        }
+       if (pass == 1 && g_blend_nocolor) {
+        /* sky portals first, depth only: the sky drawn before stays visible through them and whatever lies
+           behind them (outside the level, such as the intro's starfield box) fails the depth test */
+        int nport = 0;
+        ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend_nocolor, bf, 0xFFFFFFFFu);
+        if (g_ds_st) ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_st, 1);   /* stencil 1 where a portal is in front */
+        if (g_ps_nc) ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_nc, NULL, 0);   /* no alpha cut */
+        for (bi = 0; bi < rc->nbatches; bi++) {
+            int bb = rc->batches[bi].bsp;
+            const float *xf2;
+            if (!rc->batches[bi].portal || (bb >= 0 && (uint32_t)bb < rc->nbsps && rc->sky[bb])) continue;
+            xf2 = (bb >= 0 && (uint32_t)bb < rc->nbsps) ? rc->bsp_xf[bb] : NULL;
+            if (xf2 != cur_xf) { set_world_rows(xf2); cur_xf = xf2; }
+            ID3D11DeviceContext_Draw(g_ctx, rc->batches[bi].count, rc->batches[bi].first);
+            nport++;
+        }
+        ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
+        ID3D11DeviceContext_PSSetShader(g_ctx, g_ps3d, NULL, 0);
+        cur_nc = 0;
+        /* the level clears the stencil where it is drawn in front of a portal */
+        ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_st ? g_ds_st : g_ds_on, 0);
+        {
+            static int plog;
+            if (plog < 2 && nport) { plog++; rlog("sky portals: %d batches drawn depth-only before the level", nport); }
+        }
+       }
        for (tpass = 0; tpass < 2; tpass++) {
         cur_add = 0;
         if (tpass == 1) {   /* translucent world surfaces: blended, depth-tested, no depth write */
@@ -4993,7 +5061,7 @@ static void render_world(const uint8_t *sd)
         for (bi = 0; bi < rc->nbatches; bi++) {
             ID3D11ShaderResourceView *srv[2];
             int lp = rc->batches[bi].lmpage;
-            if (rc->batches[bi].trans != tpass) continue;
+            if (rc->batches[bi].trans != tpass || rc->batches[bi].portal) continue;
             int bb = rc->batches[bi].bsp;
             const float *xf = (bb >= 0 && (uint32_t)bb < rc->nbsps) ? rc->bsp_xf[bb] : NULL;
             int is_sky = (bb >= 0 && (uint32_t)bb < rc->nbsps) && rc->sky[bb];
@@ -5073,6 +5141,31 @@ static void render_world(const uint8_t *sd)
             ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
             ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_on, 0);
         }
+       }
+       if (pass == 1 && g_blend_nocolor && g_ds_portal2) {
+        /* where a portal stayed in front (stencil 1), put the depth back to the far plane: objects drawn next
+           (models, sprites) show against the sky as in stock, the level behind the portal stays hidden */
+        D3D11_VIEWPORT ov, fv;
+        UINT nvp = 1;
+        ID3D11DeviceContext_RSGetViewports(g_ctx, &nvp, &ov);
+        fv = ov; fv.MinDepth = fv.MaxDepth = 1.0f;
+        ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &fv);
+        ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend_nocolor, bf, 0xFFFFFFFFu);
+        ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_portal2, 1);
+        if (g_ps_nc) ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_nc, NULL, 0);
+        for (bi = 0; bi < rc->nbatches; bi++) {
+            int bb = rc->batches[bi].bsp;
+            const float *xf2;
+            if (!rc->batches[bi].portal || (bb >= 0 && (uint32_t)bb < rc->nbsps && rc->sky[bb])) continue;
+            xf2 = (bb >= 0 && (uint32_t)bb < rc->nbsps) ? rc->bsp_xf[bb] : NULL;
+            if (xf2 != cur_xf) { set_world_rows(xf2); cur_xf = xf2; }
+            ID3D11DeviceContext_Draw(g_ctx, rc->batches[bi].count, rc->batches[bi].first);
+        }
+        ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &ov);
+        ID3D11DeviceContext_PSSetShader(g_ctx, g_ps3d, NULL, 0);
+        cur_nc = 0;
+        ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
+        ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_on, 0);
        }
         if (pass == 1 && g_burst_dump && rc->cpuv) {
             /* diagnostics: what the main view shows at a few points of the screen (nearest triangles along the
