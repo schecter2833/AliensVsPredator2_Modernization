@@ -198,6 +198,8 @@ static int g_sky_drawn = -2;      /* the sky object the last frame showed alone 
 static float g_sky_fog[2] = { 0, 2000 };   /* SkyFogNearZ / SkyFogFarZ: stock fogs the sky objects over these */
 static int g_fog_sky;             /* write_dlights_f: use the sky fog distances (sky pass) */
 static int g_burst_dump;          /* set when a burst starts: the next frame logs every visible object */
+static int g_vm_pct;
+static float g_vm_scale = 1.0f;   /* view-model magnification from avp2m_vmfov (1 = the level's Hor+ FOV) */
 static int g_vision = 1;          /* cvar avp2m_vision: follow the vision-mode console variables InvertHack and LMFullBright */
 static int g_lm_fullbright;       /* engine console variable LMFullBright (alien Hunting vision): world drawn at texture brightness */
 static int g_invert_hack;         /* engine console variable InvertHack (alien Hunting vision): the scene is inverted at the end */
@@ -229,6 +231,16 @@ static void read_fog(void)
     }
     g_light_add_poly = cvar_int("LightAddPoly", 1);
     g_vision = cvar_int("avp2m_vision", g_parity);
+    {   /* avp2m_vmfov: 0 = view models use the Hor+ level FOV (unchanged, as the 4:3 game showed them, with
+           empty space beside them); 100 = the game's 4:3 horizontal FOV spread over the whole width (bigger);
+           in between blends */
+        int p = cvar_int("avp2m_vmfov", 0);
+        static int lastp = -1;
+        if (p < 0) p = 0;
+        if (p > 100) p = 100;
+        g_vm_pct = p;
+        if (p != lastp) { lastp = p; rlog("view models: avp2m_vmfov %d", p); }
+    }
     g_light_flags = cvar_int("avp2m_lightflags", g_parity);
     g_wide_overlays = cvar_int("avp2m_wideoverlay", 1);
     g_fog_sqrt = cvar_int("avp2m_fogsqrt", g_parity);
@@ -2979,6 +2991,12 @@ static void object_matrix(const uint8_t *o, const float *campos, const float *cr
     }
     if (RD32(o, OBJ_FLAGS) & 0x40) {   /* "really close": camera space */
         float w[12];
+        if (o[OBJ_TYPE] == 1 && g_vm_scale > 1.0001f) {
+            /* first-person view models (weapon, hands): shown with a narrower field of view than the Hor+
+               level view, so they reach further towards the sides of a wide screen (avp2m_vmfov). Scaling
+               camera-space x and y at the same depth is the same as drawing them with a smaller FOV. */
+            for (k = 0; k < 4; k++) { m[0 * 4 + k] *= g_vm_scale; m[1 * 4 + k] *= g_vm_scale; }
+        }
         for (k = 0; k < 4; k++) {
             int a;
             for (a = 0; a < 3; a++)
@@ -3979,6 +3997,10 @@ static void draw_sprites(const float *campos, const float *cr, const float *cu, 
             /* a camera overlay sized by the game to its 4:3 view (vision modes, the alien's Hunting vignette):
                widen it with the view so it covers the wide screen, as avp2src's M-1 does in the game code */
             hx *= g_hor_factor;
+        } else if ((fl & 0x40) && g_vm_scale > 1.0001f) {
+            /* other camera-space sprites (muzzle flashes at the weapon) follow the view models' FOV */
+            for (k = 0; k < 3; k++) p[k] = campos[k] + pos[0] * g_vm_scale * cr[k] + pos[1] * g_vm_scale * cu[k] + pos[2] * cf[k];
+            hx *= g_vm_scale; hy *= g_vm_scale;
         }
         col = (uint32_t)o[0x94] | ((uint32_t)o[0x95] << 8) | ((uint32_t)o[0x96] << 16) | ((uint32_t)o[0x97] << 24);
         if (g_spr_light && !(fl & 0x200) && g_cur_ctx && g_cur_sd && RD32(g_cur_sd, 0) == 1) {
@@ -4726,6 +4748,7 @@ static void render_world(const uint8_t *sd)
     if (!(yfov > 0.05f && yfov < 3.1f)) yfov = 1.1781f;
     g_cur_yfov = yfov;
     g_hor_factor = 1.0f;
+    g_vm_scale = 1.0f;
     if (logged < 3) {
         rlog("scene: pos %d,%d,%d rot %d,%d,%d,%d (x1000) fov %d,%d (mrad) far %d rect %ld,%ld,%ld,%ld",
              (int)pos[0], (int)pos[1], (int)pos[2], (int)(rot[0] * 1000), (int)(rot[1] * 1000),
@@ -4842,6 +4865,7 @@ static void render_world(const uint8_t *sd)
             /* full-screen scene: fill the whole wide target, Hor+ (same vertical FOV, wider horizontal) */
             xfov = 2.0f * (float)atan(tan(xfov * 0.5) * (double)g_tw / (double)g_w);
             g_hor_factor = (float)g_tw / (float)g_w;
+            g_vm_scale = 1.0f + (g_hor_factor - 1.0f) * (float)g_vm_pct / 100.0f;
             vp.TopLeftX = 0;
             vp.Width = (float)g_tw;
             write_camera(pos, rot, xfov, yfov, nearz, farz, hdr_on, r, u, f);
