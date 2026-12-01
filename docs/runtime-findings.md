@@ -729,3 +729,17 @@ stdcall argument count. `avp2m_video 0` turns it off.
   | Base | 0x4E6228 | 0x4F7410 |
 
   It is replaced by a jump to a performance-counter clock. The new clock is lined up with `timeGetTime` at install and subtracts the engine's base at each call, as stock does. Its sums use integer arithmetic, because the FPU may be in 24-bit precision.
+
+## Mouse look and frame rate (avp2src RETAIL_BUGS, M-6)
+
+lithtech.exe's `input_ReadActions` (AVP2 0x0043F490, PH 0x00443260) reads the mouse one DirectInput event per pass
+and, after each event, adds every object's current value to the axis offsets. A mouse axis (object type 3) keeps
+its last motion until InputRate/10 ms pass without an event, smoothed towards the mean of its last three motions, so
+one event is counted in its frame, again next frame, and again for each other event read in between: the turn grows
+with the frame rate (avp2src: 78-87 degrees at 20-40 fps, 121-139 at 60-140 fps, for the same 200 counts).
+
+`src/compat/mouse_fix.c` (`avp2m_mousefix`, off until tested) replaces the `fadd dword [edi+0xEC]` that ends the
+smoothing (AVP2 0x0043F792, PH 0x0044356A) with a call. For type 3 the value becomes m_fValue x gain (no smoothing)
+and m_dwTime (+0xF8) is moved into the past, so the following code always pushes a zero after the add. Other types,
+and the cvar off, do the stock add; the flags of `cmp eax,3` survive for the `jne` after. Checked in an x86
+emulator. Gain 200% by default (avp2src uses 2x for the same reason).

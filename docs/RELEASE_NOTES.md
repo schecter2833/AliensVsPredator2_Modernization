@@ -53,6 +53,7 @@ The 3D world now matches the original renderer. We checked it against screenshot
   - Stopping from slow speeds, crouch and ladder sliding, and the smallest moves.
   - How soon debris and shells stop bouncing.
   - How often fires throw sparks.
+- `avp2m_mousefix 1`: mouse look turns by how far you move the mouse, not more at higher frame rates. `avp2m_mousegain` (percent, 200 by default) sets the speed.
 - `avp2m_pvs 1`: draw only the level surfaces the level's own visibility reaches, as the original does (AVP2 and Primal Hunt). Tell us if any wall goes missing.
 
 ### For bug reports
