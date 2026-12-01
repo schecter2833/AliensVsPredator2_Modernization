@@ -99,6 +99,7 @@ Console variables:
 | `avp2m_fogsqrt` | 1 | Fog colour through stock's sqrt(c / 512) curve (d3d_PackSqrtRGB). Follows `avp2m_parity` |
 | `avp2m_vision` | 1 | Follow the vision-mode console variables: `LMFullBright` (world at texture brightness) and `InvertHack` (the scene inverted after all objects), set by the alien's Hunting vision. Follows `avp2m_parity` |
 | `avp2m_wideoverlay` | 1 | Full-view camera overlays (vision-mode sprites sized to the game's 4:3 view) are widened to the wide screen |
+| `avp2m_scope43` | 0 | The rail gun scope overlay keeps its 4:3 shape in the middle with black beside it (as avp2src M-1), instead of being widened. Matched by texture file name (`RAILGUN` or `SCOPE`); the log lists every camera overlay's file name once and whether it was widened. Read at level start |
 | `avp2m_vmfov` | 0 | Weapon and hands (camera-space models) with a narrower FOV than the Hor+ level view: 0 = the level FOV, 100 = the game's 4:3 horizontal FOV over the whole width, in between blends. Camera-space sprites (muzzle flashes) follow. Read every frame |
 | `avp2m_skystock` | 1 | Sky as stock's d3d_DrawSkyObjects: no depth test, objects painted in list order, tinted by their colour and alpha, translucent or additive by their first surface. 0: the old depth-tested sky |
 | `avp2m_skycull` | 1 | Sky faces drawn only when the sky camera is in front of them (stock). 2 flips the winding, 0 draws both sides |

@@ -197,6 +197,8 @@ static int g_spr_light = 1;       /* cvar avp2m_sprlight: sprites lit by the lig
 static int g_light_add_poly = 1;  /* engine console variable LightAddPoly (stock default 1) */              /* FogEnable (and avp2m_fog), read each level frame */
 static float g_hor_factor = 1.0f;       /* Hor+ widening of the current scene (target width / 4:3 width) */
 static int g_wide_overlays = 1;         /* cvar avp2m_wideoverlay: full-view camera overlays cover the wide screen */
+static int g_scope43;                   /* cvar avp2m_scope43: the rail gun scope stays 4:3, black beside it */
+static int g_scope_bars;                /* the scope was drawn this frame: present fills beside the 4:3 area */
 static int g_light_flags = 1;     /* cvar avp2m_lightflags: lights obey FLAG_ONLYLIGHTWORLD / FLAG_ONLYLIGHTOBJECTS */
 static int g_splash_frame;        /* this frame drew the launch splash over the whole screen: no menu zoom */
 static int g_sky_step = -1;       /* avp2m_skydiag: during a burst, each image shows one sky object */
@@ -249,6 +251,7 @@ static void read_fog(void)
     }
     g_light_flags = cvar_int("avp2m_lightflags", g_parity);
     g_wide_overlays = cvar_int("avp2m_wideoverlay", 1);
+    g_scope43 = cvar_int("avp2m_scope43", 0);
     g_fog_sqrt = cvar_int("avp2m_fogsqrt", g_parity);
     {
         int fb = g_vision && cvar_int("LMFullBright", 0) != 0, inv = g_vision && cvar_int("InvertHack", 0) != 0;
@@ -3997,6 +4000,19 @@ static void *g_cv_vtbl[5] = { (void *)cv_draw, (void *)cv_setstate, (void *)cv_g
                               (void *)cv_settexture, (void *)cv_texsize };
 static CanvasIface g_cv_iface = { g_cv_vtbl };
 
+/* The file a texture came from (SharedTexture +0x24 FileIdentifier, +0x1C its upper-case file name), or NULL. */
+static const char *tex_filename(const RTexture *t)
+{
+    const uint8_t *st = (const uint8_t *)t->shared, *fi;
+    const char *nm;
+    if (!st || !readable(st, 0x28)) return NULL;
+    fi = RDPTR(st, 0x24);
+    if (!fi || !readable(fi, 0x20)) return NULL;
+    nm = (const char *)RDPTR(fi, 0x1C);
+    if (!nm || !readable(nm, 4)) return NULL;
+    return nm;
+}
+
 static void set_world_rows_t(const float *m, const float *tint, const float *flags);
 static void set_world_rows(const float *m);
 static void draw_sprites(const float *campos, const float *cr, const float *cu, const float *cf)
@@ -4073,8 +4089,23 @@ static void draw_sprites(const float *campos, const float *cr, const float *cu, 
             fabsf(pos[0]) < 0.01f * pos[2] && fabsf(pos[1]) < 0.01f * pos[2] &&
             hy >= 0.9f * pos[2] * (float)tan(g_cur_yfov * 0.5)) {
             /* a camera overlay sized by the game to its 4:3 view (vision modes, the alien's Hunting vignette):
-               widen it with the view so it covers the wide screen, as avp2src's M-1 does in the game code */
-            hx *= g_hor_factor;
+               widen it with the view so it covers the wide screen, as avp2src's M-1 does in the game code.
+               The rail gun's scope (railgunoverlay.spr) is the exception there: it keeps its 4:3 shape with
+               black beside it (avp2m_scope43). */
+            const char *nm = tex_filename(tex);
+            int scope = g_scope43 && nm && (strstr(nm, "RAILGUN") || strstr(nm, "SCOPE"));
+            {
+                static const void *seen[16];
+                static int nseen;
+                int q;
+                for (q = 0; q < nseen && seen[q] != (const void *)tex; q++) ;
+                if (q == nseen && nseen < 16) {
+                    seen[nseen++] = tex;
+                    rlog("camera overlay %s: %s", nm ? nm : "(no file name)", scope ? "kept 4:3 (scope)" : "widened");
+                }
+            }
+            if (scope) g_scope_bars = 1;
+            else hx *= g_hor_factor;
         } else if ((fl & 0x40) && g_vm_scale > 1.0001f) {
             /* other camera-space sprites (muzzle flashes at the weapon) follow the view models' FOV */
             for (k = 0; k < 3; k++) p[k] = campos[k] + pos[0] * g_vm_scale * cr[k] + pos[1] * g_vm_scale * cu[k] + pos[2] * cf[k];
@@ -6437,6 +6468,14 @@ static void present_frame(void)
         memcpy(prev, cur, sizeof prev);
         nprev = nc;
     }
+    if (g_scope_bars && g_xoff > 0) {   /* avp2m_scope43: black beside the 4:3 area under the scope, below the HUD */
+        flush_batch();
+        bind_pipeline_at(g_rt_rtv, 0, (float)g_tw, (float)g_h, g_samp_point);
+        push_quad(g_white_srv, OPT2D_SOLID, 0, 0, (float)g_xoff, (float)g_h, 0, 0, 1, 1, 0xFF000000u);
+        push_quad(g_white_srv, OPT2D_SOLID, (float)(g_xoff + g_w), 0, (float)g_tw, (float)g_h, 0, 0, 1, 1, 0xFF000000u);
+        flush_batch();
+    }
+    g_scope_bars = 0;
     flush_hud();
     g_hud_frame = 0;
     {   /* the splash is drawn over the whole screen, not on the menus' 640x480 page */
