@@ -58,7 +58,7 @@ Console variables:
 | `avp2m_skinnorm` | 1 | Divides vertex weights by their total when it is not 1 (fixes the PH Zeta Site head spikes); 0 skins like the stock renderer. Read live. |
 | `avp2m_widescreen` | 1 | Hor+ widescreen: on a window wider than 4:3, full-screen 3D scenes fill the whole width with a wider horizontal FOV (same vertical FOV). Menus, HUD and sub-rect scenes stay 4:3 in the middle. 0 gives the old pillarbox. Read at startup. |
 | `avp2m_hudedges` | 1 | In widescreen gameplay, moves HUD elements in the outer parts of the 4:3 screen to the screen edges and stretches full-screen overlays. Read at startup. |
-| `avp2m_worldtick` | 1 | AVP2 1.0.9.6 only: the single-player / listen server runs a world tick only once 10 ms have passed (an in-memory wrapper around `lithtech.exe` CServerMgr::Update, `src/compat/timing_fixes.c`). Stock adds at least 10 ms of game time per frame, so above 100 FPS the world ran fast (2.4x at 240 FPS). 0 turns the gate off. Read every second |
+| `avp2m_worldtick` | 1 | AVP2 1.0.9.6 and Primal Hunt: the single-player / listen server runs a world tick only once 10 ms have passed (an in-memory wrapper around `lithtech.exe` CServerMgr::Update, `src/compat/timing_fixes.c`). Stock adds at least 10 ms of game time per frame, so above 100 FPS the world ran fast (2.4x at 240 FPS). 0 turns the gate off. Read every second |
 | `avp2m_video` | 1 | Video playback: `GetHook("LPDIRECTDRAW")` / `("BACKBUFFER")` return DirectDraw stand-ins for the engine's Bink player; each decoded frame is drawn into the game target (centred 4:3 like the menus). 0: no video (the old behaviour) |
 | `avp2m_maxfps` | 0 | Frame rate cap (0 = off). Works with or without vsync. Read live. The log prints the average frame rate every 10 s. |
 | `avp2m_cursorhooks` | 1 | Hooks and logs the game's Windows cursor calls, mapping game-mode-sized clip rectangles and points to the scaled image. Read at startup. |
@@ -90,6 +90,18 @@ Console variables:
 | `avp2m_fog` | 1 | Level fog as stock: `FogEnable`, `FogR/G/B`, `FogNearZ/FarZ`, and AVP2's vertical fog (`VFog`, `VFogMinY/MaxY`, `VFogMinYVal/MaxYVal`, `VFogMax`, `VFogDensity`), per pixel on the world, models, translucent surfaces and sprites (additive towards black, multiplicative towards white); not on the sky, as stock. 0: off |
 | `avp2m_screenpass` | 1 | The scene's light scale (SceneDesc +0x50) and light add (+0x74), stock's two full-screen passes (`LightAddPoly` gates the add), applied in each 3D draw; and its world colour (+0x5C) on the world's and models' lighting. 0: ignored |
 | `avp2m_sprlight` | 1 | Sprites without FLAG_NOLIGHT (0x200) are lit as stock: (colour x world colour + dynamic lights) x the light grid at the sprite. 0: object colour only |
+| `avp2m_lightflags` | 1 | Lights obey FLAG_ONLYLIGHTOBJECTS (not on the world) and FLAG_ONLYLIGHTWORLD (not on models), as stock's ApplyVisibleDynamicLight. 0: every light lights everything (blew out the walls at the alien start). Follows `avp2m_parity` |
+| `avp2m_fogsqrt` | 1 | Fog colour through stock's sqrt(c / 512) curve (d3d_PackSqrtRGB). Follows `avp2m_parity` |
+| `avp2m_vision` | 1 | Follow the vision-mode console variables: `LMFullBright` (world at texture brightness) and `InvertHack` (the scene inverted after all objects), set by the alien's Hunting vision. Follows `avp2m_parity` |
+| `avp2m_wideoverlay` | 1 | Full-view camera overlays (vision-mode sprites sized to the game's 4:3 view) are widened to the wide screen |
+| `avp2m_vmfov` | 0 | Weapon and hands (camera-space models) with a narrower FOV than the Hor+ level view: 0 = the level FOV, 100 = the game's 4:3 horizontal FOV over the whole width, in between blends. Camera-space sprites (muzzle flashes) follow. Read every frame |
+| `avp2m_skystock` | 1 | Sky as stock's d3d_DrawSkyObjects: no depth test, objects painted in list order, tinted by their colour and alpha, translucent or additive by their first surface. 0: the old depth-tested sky |
+| `avp2m_skycull` | 1 | Sky faces drawn only when the sky camera is in front of them (stock). 2 flips the winding, 0 draws both sides |
+| `avp2m_skyfog` | 1 | Sky fog as stock: the level's fog colour over `SkyFogNearZ`..`SkyFogFarZ` from the sky camera, unless the sky object has FLAG_FOGDISABLE. Follows `avp2m_parity` |
+| `avp2m_skyportal` | 1 | Sky portals (SURF_SKY) are drawn depth-only before the level, so what lies behind them (outside the level) stays hidden, then their depth is reset where they stayed in front so objects still show against the sky. Read at level load |
+| `avp2m_skyroom` | 1 | Batches lying inside the sky box are left out of the main view (found nothing in the levels tried; kept as a guard) |
+| `avp2m_pillarsplash` | 1 | The 640x480 launch splash keeps its 4:3 shape (black bars) instead of being stretched; the menu zoom leaves that frame whole |
+| `avp2m_skydiag` | 0 | Diagnostics: during a burst, each image shows one sky object alone (logged) |
 | `avp2m_visbsplm` | 1 | VisBSP copies borrow the main-world surface's lightmap. 0 (test): draw them unlit at full texture brightness, as stock draws a surface without lightmap data. 2 (test): use the engine's own vertex colours (vertex +0x14), as stock 0x1002329f does |
 | `avp2m_diag` | 0 | Per-frame traces: the a_open dropship and the `final_pad` lift (diagnostics) |
 | `avp2m_solo` | (empty) | Draw only world BSPs whose name starts with this (diagnostics) |
@@ -99,7 +111,7 @@ Console variables:
 | `avp2m_keepalive` | 1 | In fullscreen, keeps the game running when it loses focus (alt-tab) instead of letting the engine shut down and exit. Read at startup. |
 | `avp2m_mousemap` | 1 | Maps Windows mouse positions (menu clicks and hover) from the scaled fullscreen image back to game pixels. Read at startup. |
 | `avp2m_shotms` / `avp2m_shotdelay` / `avp2m_shotmax` | 0 / 0 / 20 | Test runs: screenshot interval in milliseconds (overrides `avp2m_shotevery`), seconds to wait before the first shot, and the most shots to save (up to 999). |
-| `avp2m_burstkey` / `avp2m_burstms` / `avp2m_burstmax` | 122 (F11) / 100 / 600 | Bug reports: hold the key (Windows virtual-key code; 0 disables) to save the game image every N ms to `avp2m_burst\\` in the game folder, up to the maximum per session. |
+| `avp2m_burstkey` / `avp2m_burstms` / `avp2m_burstmax` | 122 (F11) / 100 / 600 | Bug reports: hold the key (Windows virtual-key code; 0 disables) to save the game image every N ms to `avp2m_burst\\` in the game folder, up to the maximum per session. The first frame of a burst also logs every visible model, the sky objects and the nearest surfaces along the view at five points of the screen. |
 | `avp2m_winlog` | 1 | Logs the game window's activate, focus, size and close messages. Read at startup. |
 | `avp2m_shadowlm` | 3 | Shadow-mask light animations: 0 off, 1 colour x mask, 2 colour x mask x falloff x N.L, 3 stock (colour x mask x min(1, LightSaturate x (1 - d²/r²)), 64 steps). Read at level load. |
 | `avp2m_lightanims` | 1 | 0 stops relighting animated lightmaps (diagnostics). Read live. |

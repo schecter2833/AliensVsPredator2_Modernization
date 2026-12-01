@@ -2,13 +2,15 @@
 
 A community project to modernize **Aliens versus Predator 2** (Monolith, 2001) and its expansion **Primal Hunt** (Third Law, 2002) for current PCs. We do this by reverse-engineering and replacing the LithTech Talon engine one piece at a time, without breaking compatibility with the existing 1.0.9.6 multiplayer community.
 
-> **Status: playable test builds.** Our own Direct3D 11 renderer (`avp2m_d3d11.ren`) runs the AVP2 and Primal Hunt campaigns. It draws levels with lightmaps and animated lights, characters and weapons, sprites, particles, dynamic lights and the sky. It has also been checked level by level against the original renderer with automated screenshot sweeps. It's still a test build: please report anything that looks different from the original. See [src/renderer/d3d11](src/renderer/d3d11/README.md), [runtime findings](docs/runtime-findings.md), [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/FINDINGS.md](docs/FINDINGS.md).
+> **Status: playable test builds.** Our own Direct3D 11 renderer (`avp2m_d3d11.ren`) runs the AVP2 and Primal Hunt campaigns and multiplayer. It draws everything the original does, and its lighting, fog, sky and vision modes have been matched against screenshots of the original game. It's still a test build: please report anything that looks different from the original. See [src/renderer/d3d11](src/renderer/d3d11/README.md), [runtime findings](docs/runtime-findings.md), [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/FINDINGS.md](docs/FINDINGS.md).
 
 ### What you get today
 
 - **Widescreen (Hor+):** on a 16:9 or 21:9 monitor the 3D view fills the screen with a wider field of view. Menus stay 4:3, and the HUD moves out to the screen edges.
 - **Borderless fullscreen and windowed mode** at your desktop resolution.
 - **Frame rate cap** (`avp2m_maxfps`) in addition to vsync.
+- **The world at real speed at high frame rates:** above 100 frames a second the original game world ran too fast; fixed in memory for AVP2 and Primal Hunt.
+- **Intro movies** play, or are skipped by the launchers.
 - **Fixes:**
   - The Primal Hunt Zeta Site crash (a bug in the game code, patched in memory).
   - Stretched heads in Primal Hunt cutscenes (a bug in the model data).
@@ -19,10 +21,11 @@ A community project to modernize **Aliens versus Predator 2** (Monolith, 2001) a
 ## Trying it
 
 1. Install AVP2 (patched to 1.0.9.6) and, if you want, Primal Hunt. Keep a copy of the folder if you like to experiment.
-2. Copy `avp2m_d3d11.ren` next to `lithtech.exe` in the game folder.
-3. Start the game with `+RenderDll avp2m_d3d11.ren` added to the command line, or set `"RENDERDLL" "avp2m_d3d11.ren"` in `autoexec.cfg`. Note that the engine writes command-line settings back to `autoexec.cfg` when it exits.
-4. Settings are console variables (open the console in game, or add `+name value` to the command line). The full list is in [src/renderer/d3d11/README.md](src/renderer/d3d11/README.md). The ones most people want are `avp2m_widescreen`, `avp2m_hudedges`, `avp2m_maxfps` and `avp2m_vsync`.
-5. To go back to the original renderer, remove the `RenderDll` setting (the engine falls back to `d3d.ren`).
+2. Download the latest release zip and copy `avp2m_d3d11.ren` and `PLAY_AVP2_MODERN.bat` into your AVP2 folder (next to `lithtech.exe`). For Primal Hunt, copy `avp2m_d3d11.ren` and `PLAY_PRIMAL_HUNT_MODERN.bat` into the Primal Hunt folder; the launcher also reads data from your AVP2 folder (set `AVP2DIR` in it if AVP2 isn't in the default place).
+3. Run the launcher. It starts `lithtech.exe` with `+RenderDll avp2m_d3d11.ren` and skips the intro movies (`SKIPMOVIES=0` in the launcher to watch them).
+4. Settings are console variables (open the console in game, or add `+name value` to the launcher's last line). The full list is in [src/renderer/d3d11/README.md](src/renderer/d3d11/README.md). The ones most people want are `avp2m_widescreen`, `avp2m_hudedges`, `avp2m_maxfps`, `avp2m_vsync` and `avp2m_vmfov`.
+5. The engine writes command-line settings back to `autoexec.cfg`. To go back to the original renderer, delete the `"RENDERDLL"` line from `autoexec.cfg` (the engine falls back to `d3d.ren`).
+6. To report a problem, hold F11 in game to save a burst of screenshots to `avp2m_burst\`, and attach those and `avp2m_d3d11.log` from the game folder.
 
 For online play, install the community [Master Server Patch](https://www.avpunknown.com) from AvP Unknown first. It's what lists servers since the official master went offline.
 
@@ -48,13 +51,13 @@ This repository contains **no game files**: no executables, DLLs, `.rez` archive
 
 | Path | Contents |
 |---|---|
-| `tools/` | Research utilities (REZ extractor, PE inventory, REA renderer-slot comparison) |
+| `tools/` | Research utilities (REZ extractor, PE inventory, REA renderer-slot comparison, shader check) and the release packager (`make_release.py`) |
 | `src/renderer/` | Renderer interface header (`render_struct.h`) |
 | `src/renderer/d3d11/` | `avp2m_d3d11.ren`: the Direct3D 11 renderer |
 | `src/trace/` | `avp2m_trace.ren`: logging proxy renderer for both games |
 | `tests/` | Self-tests (fake engine + fake renderer) |
 | `cmake/` | MinGW-w64 i686 toolchain file |
-| `src/compat/` | In-memory game fixes and cursor hooks, used by the renderer |
+| `src/compat/` | In-memory fixes used by the renderer: game fixes, frame-rate fixes, cursor and target-marker hooks |
 | `src/hooks/` | Engine fix and hook layer (planned) |
 | `docs/` | Roadmap, findings, file-format notes |
 
@@ -66,6 +69,12 @@ cmake --build build
 ```
 
 Everything builds as 32-bit Windows binaries, since the game is 32-bit. See [src/trace/README.md](src/trace/README.md) for testing the trace renderer.
+
+To package a release for players (renderer, launchers, install guide, [release notes](docs/RELEASE_NOTES.md), licence; it refuses to pack game files):
+
+```sh
+python tools/make_release.py --ren build/avp2m_d3d11.ren --version 0.4.0
+```
 
 ## Tools
 

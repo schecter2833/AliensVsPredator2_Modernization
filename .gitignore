@@ -38,3 +38,6 @@ __pycache__/
 *.snap
 work/
 evidence/
+
+# Release zips (tools/make_release.py)
+dist/
