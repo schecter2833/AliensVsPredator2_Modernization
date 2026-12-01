@@ -233,6 +233,17 @@ static int __attribute__((thiscall)) my_render(void *folder, void *surf)
     for (r = 0; r < 4; r++) lstrcpyA((char *)f + OFF_FXNAMES + r * 128, k_names[r]);
     r = g_render(folder, surf);
     memcpy(f + OFF_FXNAMES, keep, sizeof keep);
+    {
+        static void *last[2] = { (void *)1, (void *)1 };
+        void **m = (void **)(f + 0xAB4);   /* m_pModels[2] */
+        if (g_log && (m[0] != last[0] || m[1] != last[1])) {
+            char msg[160];
+            wsprintfA(msg, "unified menu: AVP2 model for link cmd %x: ScaleFX %p / %p (character %d)",
+                      cmd, m[0], m[1], *(int32_t *)(f + OFF_LASTCHAR));
+            g_log(msg);
+            last[0] = m[0]; last[1] = m[1];
+        }
+    }
     return r;
 }
 
