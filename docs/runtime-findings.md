@@ -609,11 +609,31 @@ services packets and the network but runs no tick, then restores m_LastTime
 (+0xAE4) so the time accumulates. `avp2m_worldtick 0` turns it off; the log
 reports ticks against network-only calls.
 
-Not done yet (avp2src M-11, M-12, M-14): animation times truncated to whole
-milliseconds (animations and the pistol's fire rate run slow at high frame
-rates), the millisecond engine clock, and a few per-frame amounts in the game
-code (the stop threshold and crouch/ladder damping in CharacterMovement, debris
-bounce, spark chance), which need patches in cshell.dll / object.lto.
+M-11 and M-12 are now done (see the frame timing sections). Still not done:
+debris bounce and the spark chance of avp2src M-14 (client_physics, FireFX).
+
+### Movement amounts per 60th of a second (avp2src M-14)
+
+`src/compat/movement_fix.c`, cvar `avp2m_movefix` (0 by default until tested).
+Four amounts in CharacterMovement (cshell.dll) were applied once per frame,
+tuned at 60 fps. Each is a single 6-byte x87 instruction with an absolute
+constant, replaced by `call thunk; nop`:
+
+| Amount | AVP2 RVA | PH RVA | Stock | Now |
+|---|---|---|---|---|
+| Stop speed (Update) | 0x69033 `fcomp [9.0]` | 0x6DEC3 | MagSqr < 9 | < (3 min(dt*60,1))^2 |
+| Minimum move | 0x692A8 `fcomp [0.01]` | 0x6E138 | MagSqr <= 0.01 | <= (0.1 min(dt*60,1))^2 |
+| Crouch "don't skid" | 0x6E34B `fmul [0.5]` | 0x7328B | 0.5 (1-dt) | (0.5 x 59/60)^(dt*60) |
+| Ladder "don't skid" | 0x6E6E2 `fmul [0.75]` | 0x73622 | 0.75 (1-dt) | (0.75 x 59/60)^(dt*60) |
+
+The frame time is `m_Vars.m_fFrameTime` (this = ESI; +0x85C in AVP2, +0x89C in
+PH). At the stop check it still holds the previous frame's time. The damping
+sites are recognised by the `fsubr [1.0]` 15 bytes before and the SetVelocity
+call being set up; the compare sites by their constant. The compare thunks were
+checked in an x86 emulator against the stock result with the cvar off and the
+new thresholds on (FPU stack and registers preserved). At 60 fps every amount is
+the stock one. The AI's copy in object.lto (server) is not patched: the server
+ticks at most 100 times a second since the world-tick fix.
 
 ## Video playback (Bink through DirectDraw stand-ins)
 
