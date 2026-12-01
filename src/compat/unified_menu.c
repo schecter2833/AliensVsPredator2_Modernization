@@ -216,7 +216,7 @@ static render_fn g_render;
 static int g_model_ours = -1;
 static int __attribute__((thiscall)) my_render(void *folder, void *surf)
 {
-    static const char k_names[4][16] = { "Sp_Marine", "Sp_Predator", "Sp_Drone", "Sp_Laser" };
+    static const char k_names[4][16]  /* Sp_AVP2Drone: AVP2's Sp_Drone, added by the merge (PH redefines Sp_Drone as the predalien) */ = { "Sp_Marine", "Sp_Predator", "Sp_AVP2Drone", "Sp_Laser" };
     uint8_t *f = (uint8_t *)folder;
     uint8_t *sel = ((getctrl_fn)(g_cs + R_GETCONTROL))(folder, *(int32_t *)(f + OFF_SELECTION));
     uint32_t cmd = sel ? *(uint32_t *)(sel + 0x8) : 0;
