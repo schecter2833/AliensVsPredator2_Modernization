@@ -674,3 +674,27 @@ stdcall argument count. `avp2m_video 0` turns it off.
 - **The HUD-edge risk.** The renderer's HUD-edge anchoring (`avp2m_hudedges`) moves 2D elements that sit in the outer parts of the 4:3 screen to the edges of the wide screen. That would pull a marker off its target.
 - **The fix.** `GetScreenPos` is hooked in memory (`src/compat/screenpos_hook.c`). It is found by its first 48 bytes with the two address fields masked: AVP2 0x10072D30 and Primal Hunt 0x10077E30 at the preferred base. The points it returns are recorded each frame. Any element at such a point, or on the line to it from the bottom middle, keeps its game position.
 - **Auto-target range.** Retail only picks targets in the middle of the 4:3 screen (0.3-0.7 of its width). That is game logic and is left as it is.
+
+## Frame timing: animation milliseconds and the engine clock (M-11, M-12)
+
+- **Animation milliseconds.** Animations advance by `(int)(frame time * 1000)`, compiled as `fld [frame time]` / `fmul [1000.0f]` / `call __ftol`. The call sites:
+
+  | Site | AVP2 1.0.9.6 | Primal Hunt |
+  |---|---|---|
+  | UpdateAnimations (`m_pCurShell->m_GameFrameTime`, `[eax+0x1C]`) | 0x417D99 | 0x419F59 |
+  | UpdateParticleSystems (`m_FrameTime`, `+0x1368`) | 0x417E62 | 0x41A052 |
+  | UpdateModelAnimations (`+0x1368`) | 0x417F73 | 0x41A163 |
+  | UpdatePolyGrids (`+0x1368`) | 0x418133 | 0x41A323 |
+  | UpdateModels (`+0x1368`) | 0x418215 | 0x41A405 |
+  | sm_UpdateObject (server, `m_FrameTime` `+0xABC`) | 0x477144 | 0x47DB34 |
+  | `__ftol` | 0x4B4330 | 0x4BF918 |
+
+  Each call is pointed at a thunk with the same register contract as `__ftol`: pops ST(0), keeps ECX, returns EDX:EAX. The thunk carries the fraction per site. The server site works its value out once per tick, keyed by the tick counter of the world-tick hook.
+- **Engine clock.** `time_GetTime` is `(float)(timeGetTime() - base) / 1000`, with its base set by `time_Init`.
+
+  | | AVP2 1.0.9.6 | Primal Hunt |
+  |---|---|---|
+  | `time_GetTime` | 0x49C130 | 0x4A6530 |
+  | Base | 0x4E6228 | 0x4F7410 |
+
+  It is replaced by a jump to a performance-counter clock. The new clock is lined up with `timeGetTime` at install and subtracts the engine's base at each call, as stock does. Its sums use integer arithmetic, because the FPU may be in 24-bit precision.

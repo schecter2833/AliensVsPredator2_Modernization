@@ -6540,13 +6540,14 @@ static void __cdecl r_swap_buffers(uint32_t flags)
         DWORD tnow = GetTickCount();
         if (!installed) {
             installed = 1;
-            if (!avp2m_install_timing_fixes(timing_log)) rlog("timing fixes: none applied (not AVP2 1.0.9.6 lithtech.exe)");
+            if (!avp2m_install_timing_fixes(timing_log)) rlog("timing fixes: none applied (not the AVP2 1.0.9.6 or Primal Hunt lithtech.exe)");
         }
         if (tnow - tlast > 1000) {
             static int tlog;
             unsigned long tk, sk;
             tlast = tnow;
             avp2m_timing_fix_enable(cvar_int("avp2m_worldtick", 1));
+            avp2m_timing_fix_options(cvar_int("avp2m_animms", 1), cvar_int("avp2m_qpcclock", 1));
             avp2m_timing_fix_stats(&tk, &sk);
             if (tlog < 6 && tk + sk > 0) { tlog++; rlog("world ticks: %lu ran, %lu network-only calls", tk, sk); }
         }
