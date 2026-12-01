@@ -6410,6 +6410,7 @@ static void present_frame(void)
     uint32_t cw, ch;
     float sx, sy, s, dw, dh, x0, y0;
     float black[4] = { 0, 0, 0, 1 };
+    avp2m_movement_frame();   /* frame time for the M-14 spark chance */
     ID3D11ShaderResourceView *none = NULL;
 
     flush_batch();

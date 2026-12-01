@@ -609,8 +609,7 @@ services packets and the network but runs no tick, then restores m_LastTime
 (+0xAE4) so the time accumulates. `avp2m_worldtick 0` turns it off; the log
 reports ticks against network-only calls.
 
-M-11 and M-12 are now done (see the frame timing sections). Still not done:
-debris bounce and the spark chance of avp2src M-14 (client_physics, FireFX).
+M-11 and M-12 are now done (see the frame timing sections), and M-14 below.
 
 ### Movement amounts per 60th of a second (avp2src M-14)
 
@@ -634,6 +633,18 @@ checked in an x86 emulator against the stock result with the cvar off and the
 new thresholds on (FPU stack and registers preserved). At 60 fps every amount is
 the stock one. The AI's copy in object.lto (server) is not patched: the server
 ticks at most 100 times a second since the world-tick fix.
+
+The same cvar covers the two client effects of M-14:
+
+- Debris and shells (client_physics.cpp) come to rest on a floor below
+  MagSqr 15^2 / frame time: 116 u/s at 60 fps, 232 at 240. The
+  `fld [225.0]; fdiv st(5)` pair (AVP2 RVA 0x72A75, PH 0x77B75) becomes
+  `fld [13500.0]; nop; nop`, the 60 fps value. It is a byte swap, so the cvar
+  switches it both ways.
+- Fire sparks (FireFX): `GetRandom(1,10) == 1` each frame, inlined as
+  `rand() % 10 + 1`. The call of rand (AVP2 RVA 0xF3BB4, PH 0x1032F4) goes to a
+  wrapper that still calls rand but answers "spark" with the chance
+  0.1 x dt x 60, dt from the renderer's present interval.
 
 ## Video playback (Bink through DirectDraw stand-ins)
 

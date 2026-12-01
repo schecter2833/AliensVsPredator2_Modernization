@@ -5,5 +5,7 @@
    the cvar (avp2m_movefix): patches cshell.dll once when on and loaded; 0 makes the patched sites do
    the stock operation again. Returns 1 when it patched this call. */
 int avp2m_movement_fix(int on, void (*log)(const char *));
+/* Once a presented frame: the frame time for the spark chance. */
+void avp2m_movement_frame(void);
 
 #endif

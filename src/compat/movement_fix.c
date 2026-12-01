@@ -22,8 +22,16 @@
  * steady rate is the same. Every site is checked (its opcode, the constant it reads, and the bytes
  * around it) before any is touched. avp2m_movefix 0 makes the thunks do exactly the stock operation.
  *
+ * Two client effects (same cvar):
+ *   bounce  client_physics.cpp: debris and shells come to rest when they hit a floor slower than
+ *           MagSqr < 15^2 / frame time, so at 240 frames a second they stopped bouncing at twice the
+ *           speed (232 units a second against 116). Now the 60 fps value, 225 * 60: the
+ *           "fld dword [225.0] / fdiv st(5)" pair becomes "fld dword [13500.0] / nop nop".
+ *   sparks  FireFX: GetRandom(1, 10) == 1 each frame (rand() % 10 + 1, inlined). The call of rand() is
+ *           pointed at a thunk that still calls rand(), but answers "spark" (0) with the chance
+ *           0.1 * dt * 60, from the frame time the renderer reports (avp2m_movement_frame).
+ *
  * cshell.dll is relocated, so the sites are RVAs. AVP2 1.0.9.6 and Primal Hunt are separate builds.
- * The other M-14 items (client_physics bounce stop, FireFX spark chance) are not done here.
  */
 #include <windows.h>
 #include <stdint.h>
@@ -35,12 +43,14 @@
 struct MoveSites {
     uint32_t stop, move, crouch, ladder;   /* RVAs of the 6-byte instructions */
     uint32_t frame_time;                   /* offset of m_Vars.m_fFrameTime in CharacterMovement */
+    uint32_t bounce;                       /* fld dword [225.0] / fdiv st(5) */
+    uint32_t spark;                        /* call rand, then cdq / mov ecx,10 / idiv / inc edx / cmp edx,1 */
 };
 static const struct MoveSites k_move[2] = {
     /* AVP2 1.0.9.6 cshell.dll (preferred base 0x10000000) */
-    { 0x00069033, 0x000692A8, 0x0006E34B, 0x0006E6E2, 0x85C },
+    { 0x00069033, 0x000692A8, 0x0006E34B, 0x0006E6E2, 0x85C, 0x00072A75, 0x000F3BB4 },
     /* Primal Hunt cshell.dll */
-    { 0x0006DEC3, 0x0006E138, 0x0007328B, 0x00073622, 0x89C },
+    { 0x0006DEC3, 0x0006E138, 0x0007328B, 0x00073622, 0x89C, 0x00077B75, 0x001032F4 },
 };
 
 volatile int32_t g_m14_on;          /* read by the thunks */
@@ -124,6 +134,63 @@ static void put_call(uint8_t *c, void (*fn)(void))
     FlushInstructionCache(GetCurrentProcess(), c, 6);
 }
 
+/* ---- the client effects ---- */
+static float g_m14_bounce = 225.0f * 60.0f;
+static uint8_t *g_bounce_site, g_bounce_orig[8], g_bounce_new[8];
+static int (__cdecl *g_rand)(void);
+static volatile float g_m14_dt = 1.0f / 60.0f;
+
+void avp2m_movement_frame(void)
+{
+    static LARGE_INTEGER f, last;
+    LARGE_INTEGER now;
+    if (!f.QuadPart && !QueryPerformanceFrequency(&f)) return;
+    QueryPerformanceCounter(&now);
+    if (last.QuadPart) {
+        float dt = (float)((double)(now.QuadPart - last.QuadPart) / (double)f.QuadPart);
+        g_m14_dt = dt < 0.0005f ? 0.0005f : (dt > 0.5f ? 0.5f : dt);
+    }
+    last = now;
+}
+
+/* In place of rand() before "% 10 + 1 == 1": 0 is a spark, 1 is none. */
+static int __cdecl spark_rand(void)
+{
+    int r = g_rand();
+    float p;
+    if (!g_m14_on) return r;
+    p = 0.1f * g_m14_dt * 60.0f;
+    return ((float)(r & 0x7FFF) + 0.5f) * (1.0f / 32768.0f) < p ? 0 : 1;
+}
+
+static void put_bytes(uint8_t *c, const uint8_t *b, int n)
+{
+    DWORD old;
+    if (!VirtualProtect(c, n, PAGE_EXECUTE_READWRITE, &old)) return;
+    memcpy(c, b, n);
+    VirtualProtect(c, n, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), c, n);
+}
+
+static int bounce_ok(uint8_t *b, uint32_t rva, DWORD size)
+{
+    uint8_t *c = b + rva;
+    uint32_t abs;
+    float v;
+    if (rva + 8 > size || c[0] != 0xD9 || c[1] != 0x05 || c[6] != 0xD8 || c[7] != 0xF5) return 0;
+    abs = *(uint32_t *)(c + 2);
+    if (abs < (uint32_t)(uintptr_t)b || abs + 4 > (uint32_t)(uintptr_t)b + size) return 0;
+    memcpy(&v, (void *)(uintptr_t)abs, 4);
+    return v == 225.0f && c[8] == 0xDE && c[9] == 0xD9;   /* fcompp follows */
+}
+
+static int spark_ok(uint8_t *b, uint32_t rva, DWORD size)
+{
+    static const uint8_t after[13] = { 0x99, 0xB9, 0x0A, 0x00, 0x00, 0x00, 0xF7, 0xF9, 0x42, 0x83, 0xFA, 0x01, 0x0F };
+    uint8_t *c = b + rva;
+    return rva + 18 <= size && c[0] == 0xE8 && memcmp(c + 5, after, sizeof after) == 0;
+}
+
 int avp2m_movement_fix(int on, void (*log)(const char *))
 {
     static HMODULE done;
@@ -133,6 +200,8 @@ int avp2m_movement_fix(int on, void (*log)(const char *))
     DWORD size;
     int ex = avp2m_engine_build();
     g_m14_on = on != 0;
+    if (g_bounce_site)   /* a byte swap, so it follows the cvar both ways */
+        put_bytes(g_bounce_site, on ? g_bounce_new : g_bounce_orig, 8);
     if (!on || ex < 0 || ex > 1) return 0;
     m = GetModuleHandleA("cshell.dll");
     if (!m || m == done) return 0;
@@ -155,5 +224,24 @@ int avp2m_movement_fix(int on, void (*log)(const char *))
     put_call(b + s->crouch, avp2m_m14_crouch);
     put_call(b + s->ladder, avp2m_m14_ladder);
     if (log) log("movement amounts per 60th of a second (M-14): stop speed, minimum move, crouch and ladder damping");
+    if (bounce_ok(b, s->bounce, size)) {
+        uint32_t nv = (uint32_t)(uintptr_t)&g_m14_bounce;
+        g_bounce_site = b + s->bounce;
+        memcpy(g_bounce_orig, g_bounce_site, 8);
+        g_bounce_new[0] = 0xD9; g_bounce_new[1] = 0x05; memcpy(g_bounce_new + 2, &nv, 4);
+        g_bounce_new[6] = 0x90; g_bounce_new[7] = 0x90;
+        put_bytes(g_bounce_site, g_bounce_new, 8);
+        if (log) log("M-14: debris and shells come to rest at the 60 fps speed");
+    }
+    if (spark_ok(b, s->spark, size)) {
+        uint8_t *c = b + s->spark;
+        uint8_t call[5];
+        int32_t rel;
+        g_rand = (int (__cdecl *)(void))(void *)(c + 5 + *(int32_t *)(c + 1));
+        rel = (int32_t)((uint8_t *)(uintptr_t)spark_rand - (c + 5));
+        call[0] = 0xE8; memcpy(call + 1, &rel, 4);
+        put_bytes(c, call, 5);
+        if (log) log("M-14: fire sparks one chance in ten each 60th of a second");
+    }
     return 1;
 }
