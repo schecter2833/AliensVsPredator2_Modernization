@@ -23,6 +23,7 @@
 #include "../../compat/game_fixes.h"
 #include "../../compat/timing_fixes.h"
 #include "../../compat/cursor_hooks.h"
+#include "../../compat/screenpos_hook.h"
 #include <stddef.h>
 #include <string.h>
 #include <math.h>
@@ -100,6 +101,9 @@ typedef struct HudQuad { ID3D11ShaderResourceView *srv; int blend; float x0, y0,
 #define MAX_HUD_QUADS 8192
 static HudQuad g_hud[MAX_HUD_QUADS];
 static int g_nhud, g_hud_frame, g_hud_edges = 1;
+/* target-marker points (game screen pixels) from cshell's GetScreenPos, this frame and the one before */
+static int32_t g_marks[64][2];
+static int g_nmarks;
 static float g_disp_x0, g_disp_y0, g_disp_s;   /* game pixel (0,0) and scale in the window, from the last Present */
 
 static ID3D11Device        *g_dev;
@@ -1112,6 +1116,31 @@ static void flush_hud(void)
         es[ne] = i; ee[ne] = j; bx0[ne] = l; bx1[ne] = r; by0[ne] = t; by1[ne] = b;
         side[ne] = full ? 2 : r <= lim_l ? -1 : l >= lim_r ? 1 : 0;
         ne++;
+    }
+    /* Target markers stay where the game put them: an element at a point the game projected a target to,
+       or on the way there from the bottom middle of the screen (the predator's locking triangles fly in
+       from there), is drawn over the 4:3 view as it is (stock positions, Hor+ keeps that view exact). */
+    if (g_nmarks) {
+        for (e = 0; e < ne; e++) {
+            float cx, cy, hw, hh;
+            int m;
+            if (side[e] != -1 && side[e] != 1) continue;
+            cx = (bx0[e] + bx1[e]) * 0.5f; cy = (by0[e] + by1[e]) * 0.5f;
+            hw = (bx1[e] - bx0[e]) * 0.5f; hh = (by1[e] - by0[e]) * 0.5f;
+            for (m = 0; m < g_nmarks; m++) {
+                float ax = (float)g_w * 0.5f, ay = (float)g_h, px = (float)g_marks[m][0], py = (float)g_marks[m][1];
+                float vx = px - ax, vy = py - ay, len2 = vx * vx + vy * vy, t = 1.0f, qx, qy, d2, lim;
+                if (len2 > 1.0f) {
+                    t = ((cx - ax) * vx + (cy - ay) * vy) / len2;
+                    if (t < 0) t = 0;
+                    if (t > 1) t = 1;
+                }
+                qx = ax + t * vx - cx; qy = ay + t * vy - cy;
+                d2 = qx * qx + qy * qy;
+                lim = (hw > hh ? hw : hh) + 8.0f;
+                if (d2 <= lim * lim) { side[e] = 0; break; }
+            }
+        }
     }
     /* Pieces of a centred panel (a message box's end caps, its border) stay with it: anything that
        touches or overlaps a centred element is centred too. */
@@ -6237,6 +6266,17 @@ static void present_frame(void)
         create_backbuffer_view();
     }
 
+    {   /* target-marker points: the ones the game projected this frame, plus the frame before */
+        static int32_t prev[32][2];
+        static int nprev;
+        int32_t cur[32][2];
+        int nc = avp2m_screenpos_take(cur, 32), q;
+        g_nmarks = 0;
+        for (q = 0; q < nprev; q++) { g_marks[g_nmarks][0] = prev[q][0]; g_marks[g_nmarks][1] = prev[q][1]; g_nmarks++; }
+        for (q = 0; q < nc; q++) { g_marks[g_nmarks][0] = cur[q][0]; g_marks[g_nmarks][1] = cur[q][1]; g_nmarks++; }
+        memcpy(prev, cur, sizeof prev);
+        nprev = nc;
+    }
     flush_hud();
     g_hud_frame = 0;
     {   /* the splash is drawn over the whole screen, not on the menus' 640x480 page */
@@ -6477,6 +6517,7 @@ static void ensure_mouse_front(void)
 }
 
 static void timing_log(const char *what) { rlog("timing fix applied: %s", what); }
+static void plain_log(const char *what) { rlog("%s", what); }
 
 static void __cdecl r_swap_buffers(uint32_t flags)
 {
@@ -6518,7 +6559,7 @@ static void __cdecl r_swap_buffers(uint32_t flags)
             on = cvar_int("avp2m_cursorhooks", 1) != 0;
             if (on) avp2m_cursor_hooks_init(cursor_log, cursor_map, NULL);
         }
-        if (now - last > 1000) { if (on) avp2m_hook_cursor_apis(); ensure_mouse_front(); last = now; }
+        if (now - last > 1000) { if (on) avp2m_hook_cursor_apis(); avp2m_screenpos_install(plain_log); ensure_mouse_front(); last = now; }
     }
     {   /* automated test runs: avp2m_quitafter N closes the game N seconds after the first frame */
         static DWORD t0;

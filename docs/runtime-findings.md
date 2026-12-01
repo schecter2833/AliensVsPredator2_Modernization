@@ -662,3 +662,15 @@ stdcall argument count. `avp2m_video 0` turns it off.
   - Only faces whose front points at the sky camera are drawn. Triangles are wound to their polygon's plane normal so that culling works.
   - Sky fog uses the level's fog colour over `SkyFogNearZ`..`SkyFogFarZ` from the sky camera. The intro sets it to -500..500.
 - **Sky portals.** Stock's PVS never shows what lies behind `SURF_SKY` polygons. The intro has a starfield box in the PhysicsBSP 5,500-10,000 units out, and we drew it through the portal holes. Portals are now drawn first, depth only, and mark the stencil. Afterwards their depth is reset to the far plane where they stayed in front, so models still show against the sky.
+
+## Aiming and target markers in widescreen
+
+- **Shots.** Where shots go is decided by the game code (ray casts from the camera), and in multiplayer by the server. The renderer plays no part.
+- **Crosshair and 4:3 view.** Hor+ keeps the game's vertical FOV and only widens the horizontal one. So the middle 4:3 region of the wide image is exactly the original 4:3 view, at the same scale as the HUD's 4:3 page drawn over it. The crosshair is drawn at the middle of the game's screen.
+- **Target markers are 2D blits.**
+  - They are placed with cshell.dll's `GetScreenPos(hCamera, hObj, LTIntPt&, bTorso)`, which projects an object with the game camera's FOV onto the game's 4:3 screen.
+  - Three things use it: the predator's auto-target and lock-on brackets (`PredTargetFx`), the smart gun's tracking crosshair, and the auto-target checks (`AutoTargetMgr`).
+  - The locking triangles fly in from the bottom middle of the screen towards the target.
+- **The HUD-edge risk.** The renderer's HUD-edge anchoring (`avp2m_hudedges`) moves 2D elements that sit in the outer parts of the 4:3 screen to the edges of the wide screen. That would pull a marker off its target.
+- **The fix.** `GetScreenPos` is hooked in memory (`src/compat/screenpos_hook.c`). It is found by its first 48 bytes with the two address fields masked: AVP2 0x10072D30 and Primal Hunt 0x10077E30 at the preferred base. The points it returns are recorded each frame. Any element at such a point, or on the line to it from the bottom middle, keeps its game position.
+- **Auto-target range.** Retail only picks targets in the middle of the 4:3 screen (0.3-0.7 of its width). That is game logic and is left as it is.
