@@ -104,7 +104,7 @@ An injected DLL that patches `lithtech.exe` at runtime. The files on disk are ne
 - [ ] Compatibility test harness: a stock client against our server, and our client against a stock server
 
 ### Retail bugs (from avp2src's list, see [retail-bugs-triage.md](retail-bugs-triage.md))
-- [ ] Server browser: cut server names and texts to their buffers (a malicious server can run code on anyone who opens the list); check the community Master Server Patch first
+- [x] Server browser: cut server names and texts to their buffers (a malicious server can run code on anyone who opens the list): `avp2m_browsersafety`, being tested; check it is active with the community Master Server Patch
 - [x] Listen-server safety: only the host runs console commands and triggers; kick clients the server refused; terminate client names (`avp2m_hostsafety`, being tested; dedicated servers still to do)
 - [x] Predator vision with the sky off: our renderer always draws the sky (it doesn't read `DrawSky`), so the stale-frame bug can't happen. Check the look in the game
 - [x] Primal Hunt one-instruction gameplay fixes: recoil offset, cloaked weapon alpha, fog volume colour, carried turrets (`avp2m_phfixes`, being tested). The tentacle bug is not in our PHObject.lto

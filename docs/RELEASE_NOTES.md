@@ -56,6 +56,7 @@ The 3D world now matches the original renderer. We checked it against screenshot
 - `avp2m_mousefix 1`: mouse look turns by how far you move the mouse, not more at higher frame rates. `avp2m_mousegain` (percent, 200 by default) sets the speed.
 - `avp2m_hostsafety 1`: when you host from the game, other players can no longer run console commands or triggers on your server (open doors, end the level), a player your server refused (wrong password, full) is kicked if they come in anyway, and player names are cut to 31 characters.
 - `avp2m_phfixes 1` (Primal Hunt): four game bugs fixed. Recoil no longer shoves your weapon off, a cloaked weapon stays faintly visible, fading coloured fog keeps its colour, and losing one carried turret no longer loses both.
+- `avp2m_browsersafety 1`: the server list cuts each server's texts (name, map, players) to 80 characters, so a server with a giant name can no longer crash or take over your game when you open the list.
 - `avp2m_pvs 1`: draw only the level surfaces the level's own visibility reaches, as the original does (AVP2 and Primal Hunt). Tell us if any wall goes missing.
 
 ### For bug reports

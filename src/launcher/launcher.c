@@ -28,12 +28,12 @@ enum { GAME_NONE, GAME_AVP2, GAME_PH };
 enum {
     ID_PLAY = 100, ID_SAVE, ID_QUIT, ID_BROWSE,
     ID_AVP2DIR, ID_WINDOWED, ID_RES, ID_VSYNC, ID_MAXFPS, ID_MOVIES, ID_VMFOV, ID_HDR, ID_FSR, ID_SHARPEN,
-    ID_SCOPE, ID_MOVEFIX, ID_MOUSEFIX, ID_HOSTSAFE, ID_PHFIXES, ID_PVS, ID_EXTRA, ID_STATUS
+    ID_SCOPE, ID_MOVEFIX, ID_MOUSEFIX, ID_HOSTSAFE, ID_PHFIXES, ID_BROWSERSAFE, ID_PVS, ID_EXTRA, ID_STATUS
 };
 
 typedef struct Settings {
     char avp2dir[MAX_PATH];
-    int windowed, vsync, skipmovies, fsr, scope43, movefix, mousefix, hostsafe, phfixes, pvs;
+    int windowed, vsync, skipmovies, fsr, scope43, movefix, mousefix, hostsafe, phfixes, browsersafe, pvs;
     int maxfps, vmfov, hdr, sharpen;
     char res[32];       /* "" = as set in the game, else "WxH" */
     char extra[512];
@@ -79,6 +79,7 @@ static void load_settings(void)
     g_s.mousefix = ini_int("mousefix", 0);
     g_s.hostsafe = ini_int("hostsafety", 0);
     g_s.phfixes = ini_int("phfixes", 0);
+    g_s.browsersafe = ini_int("browsersafety", 0);
     g_s.pvs = ini_int("pvs", 0);
     ini_str("resolution", "", g_s.res, sizeof g_s.res);
     ini_str("extra", "", g_s.extra, sizeof g_s.extra);
@@ -100,6 +101,7 @@ static void save_settings(void)
     ini_put_int("mousefix", g_s.mousefix);
     ini_put_int("hostsafety", g_s.hostsafe);
     ini_put_int("phfixes", g_s.phfixes);
+    ini_put_int("browsersafety", g_s.browsersafe);
     ini_put_int("pvs", g_s.pvs);
     WritePrivateProfileStringA("avp2m", "resolution", g_s.res, g_ini);
     WritePrivateProfileStringA("avp2m", "extra", g_s.extra, g_ini);
@@ -170,6 +172,7 @@ static void read_controls(void)
     g_s.movefix = get_check(ID_MOVEFIX);
     g_s.mousefix = get_check(ID_MOUSEFIX);
     g_s.hostsafe = get_check(ID_HOSTSAFE);
+    g_s.browsersafe = get_check(ID_BROWSERSAFE);
     if (g_game == GAME_PH) g_s.phfixes = get_check(ID_PHFIXES);
     g_s.pvs = get_check(ID_PVS);
     g_s.maxfps = get_int(ID_MAXFPS, 0, 1000);
@@ -226,8 +229,8 @@ static int build_command(char *cmd, size_t n)
     if (g_s.res[0] && sscanf(g_s.res, "%ux%u", &w, &h) == 2)
         cat(cmd, n, " +GameScreenWidth %u +GameScreenHeight %u +GameBitDepth 32", w, h);
     cat(cmd, n, " +avp2m_vsync %d +avp2m_maxfps %d +avp2m_vmfov %d +avp2m_hdr %d +avp2m_fsr %d +avp2m_sharpen %d"
-                " +avp2m_scope43 %d +avp2m_movefix %d +avp2m_mousefix %d +avp2m_hostsafety %d +avp2m_phfixes %d +avp2m_pvs %d",
-        g_s.vsync, g_s.maxfps, g_s.vmfov, g_s.hdr, g_s.fsr, g_s.sharpen, g_s.scope43, g_s.movefix, g_s.mousefix, g_s.hostsafe, g_game == GAME_PH ? g_s.phfixes : 0, g_s.pvs);
+                " +avp2m_scope43 %d +avp2m_movefix %d +avp2m_mousefix %d +avp2m_hostsafety %d +avp2m_phfixes %d +avp2m_browsersafety %d +avp2m_pvs %d",
+        g_s.vsync, g_s.maxfps, g_s.vmfov, g_s.hdr, g_s.fsr, g_s.sharpen, g_s.scope43, g_s.movefix, g_s.mousefix, g_s.hostsafe, g_game == GAME_PH ? g_s.phfixes : 0, g_s.browsersafe, g_s.pvs);
     if (g_s.extra[0]) cat(cmd, n, " %s", g_s.extra);
     return 1;
 }
@@ -330,6 +333,7 @@ static void create_controls(void)
     check("Movement as at 60 fps at any frame rate", 24, y, 484, ID_MOVEFIX, g_s.movefix); y += 26;
     check("Mouse look by how far the mouse moves, at any frame rate", 24, y, 484, ID_MOUSEFIX, g_s.mousefix); y += 26;
     check("Safer hosting: only you run console commands, refused players kicked", 24, y, 484, ID_HOSTSAFE, g_s.hostsafe); y += 26;
+    check("Safer server list: cut over-long server names and texts", 24, y, 484, ID_BROWSERSAFE, g_s.browsersafe); y += 26;
     if (g_game == GAME_PH) { check("Primal Hunt game bug fixes (recoil, cloak, fog, turrets)", 24, y, 484, ID_PHFIXES, g_s.phfixes); y += 26; }
     check("Draw only what the level's visibility reaches (PVS)", 24, y, 484, ID_PVS, g_s.pvs); y += 30;
     label("Extra command line:", 12, y, 180);
@@ -388,7 +392,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     wc.lpszClassName = "avp2m_launcher";
     RegisterClassA(&wc);
-    r.bottom = g_game == GAME_PH ? 594 : 512;
+    r.bottom = g_game == GAME_PH ? 620 : 538;
     AdjustWindowRect(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
     g_wnd = CreateWindowA("avp2m_launcher", APP_TITLE " " AVP2M_VERSION, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                           CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, inst, NULL);

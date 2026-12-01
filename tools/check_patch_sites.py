@@ -103,6 +103,13 @@ def check_cshell(game, ex, cs):
     imp = any(i.name == b'GetTickCount' for e in getattr(cs.pe, 'DIRECTORY_ENTRY_IMPORT', [])
               if e.dll.lower() == b'kernel32.dll' for i in e.imports)
     report(game, 'game clock: cshell imports GetTickCount', imp)
+    # browser safety: the GameSpy SDK's ServerGetStringValue / ServerGetIntValue
+    rows = c_hex_rows(src('browser_safety.c'), 'k_browser')[ex]
+    for rva, key in zip(rows, (b'hostaddr', b'ping')):
+        f = cs.at(b + rva, 18)
+        ok = len(f) == 18 and f[:8] == bytes.fromhex('5356578b7c2414be') and f[12:18] == bytes.fromhex('8bc78a108a1e') \
+            and cs.at(struct.unpack('<I', f[8:12])[0], len(key) + 1) == key + b'\0'
+        report(game, 'browser safety: ServerGet%sValue' % ('String' if key == b'hostaddr' else 'Int'), ok, hex(b + rva))
     # M-14 movement and effects
     mv = c_hex_rows(src('movement_fix.c'), 'k_move')[ex]
     stop, move, crouch, ladder, ft, bounce, spark = mv
