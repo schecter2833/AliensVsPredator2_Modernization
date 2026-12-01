@@ -321,6 +321,7 @@ typedef struct RenderContext {
     uint32_t ndvert;
     uint32_t *anim_state;            /* last seen frame A/B/blend/intensity per anim */
     uint32_t nanim_state;
+    WVertex *cpuv;                   /* the vertex buffer's contents, for diagnostics (screen picks) */
 } RenderContext;
 static RenderContext *g_cur_ctx;
 static float g_lmscale = 1.0f;       /* cvar avp2m_lmscale x100 */
@@ -2795,7 +2796,7 @@ static void build_world(RenderContext *rc)
                 rc->vcount = 0;
             }
         }
-        free(verts);
+        if (rc->vcount) rc->cpuv = verts; else free(verts);
     }
     free(tris);
     lm_upload(rc, &lb);
@@ -5073,6 +5074,72 @@ static void render_world(const uint8_t *sd)
             ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_on, 0);
         }
        }
+        if (pass == 1 && g_burst_dump && rc->cpuv) {
+            /* diagnostics: what the main view shows at a few points of the screen (nearest triangles along the
+               view ray through each point, with their batch, BSP and whether they were drawn this frame) */
+            static const float pts[5][2] = { { 0.85f, 0.10f }, { 0.65f, 0.08f }, { 0.75f, 0.25f }, { 0.20f, 0.10f }, { 0.50f, 0.05f } };
+            float tx = (float)tan(xfov * 0.5), ty = (float)tan(yfov * 0.5);
+            int pk;
+            for (pk = 0; pk < 5; pk++) {
+                float dir[3], bestt[4] = { 1e30f, 1e30f, 1e30f, 1e30f };
+                UINT bestb[4] = { 0, 0, 0, 0 };
+                int k3, nb2 = 0;
+                for (k3 = 0; k3 < 3; k3++)
+                    dir[k3] = f[k3] + r[k3] * (2 * pts[pk][0] - 1) * tx + u[k3] * (1 - 2 * pts[pk][1]) * ty;
+                for (bi = 0; bi < rc->nbatches; bi++) {
+                    int bb = rc->batches[bi].bsp;
+                    const float *m = (bb >= 0 && (uint32_t)bb < rc->nbsps) ? rc->bsp_xf[bb] : NULL;
+                    UINT t3;
+                    for (t3 = 0; t3 < rc->batches[bi].count; t3 += 3) {
+                        float P[3][3], e1[3], e2[3], pv[3], qv[3], sv[3], det, inv, uu, vv, tt;
+                        int c3;
+                        for (c3 = 0; c3 < 3; c3++) {
+                            const WVertex *w = &rc->cpuv[rc->batches[bi].first + t3 + c3];
+                            if (m) {
+                                P[c3][0] = m[0] * w->x + m[1] * w->y + m[2] * w->z + m[3];
+                                P[c3][1] = m[4] * w->x + m[5] * w->y + m[6] * w->z + m[7];
+                                P[c3][2] = m[8] * w->x + m[9] * w->y + m[10] * w->z + m[11];
+                            } else { P[c3][0] = w->x; P[c3][1] = w->y; P[c3][2] = w->z; }
+                        }
+                        for (c3 = 0; c3 < 3; c3++) { e1[c3] = P[1][c3] - P[0][c3]; e2[c3] = P[2][c3] - P[0][c3]; sv[c3] = pos[c3] - P[0][c3]; }
+                        pv[0] = dir[1] * e2[2] - dir[2] * e2[1]; pv[1] = dir[2] * e2[0] - dir[0] * e2[2]; pv[2] = dir[0] * e2[1] - dir[1] * e2[0];
+                        det = e1[0] * pv[0] + e1[1] * pv[1] + e1[2] * pv[2];
+                        if (fabsf(det) < 1e-9f) continue;
+                        inv = 1.0f / det;
+                        uu = (sv[0] * pv[0] + sv[1] * pv[1] + sv[2] * pv[2]) * inv;
+                        if (uu < 0 || uu > 1) continue;
+                        qv[0] = sv[1] * e1[2] - sv[2] * e1[1]; qv[1] = sv[2] * e1[0] - sv[0] * e1[2]; qv[2] = sv[0] * e1[1] - sv[1] * e1[0];
+                        vv = (dir[0] * qv[0] + dir[1] * qv[1] + dir[2] * qv[2]) * inv;
+                        if (vv < 0 || uu + vv > 1) continue;
+                        tt = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) * inv;
+                        if (tt <= 0) continue;
+                        {   /* keep the 4 nearest, one per batch */
+                            int q, j;
+                            for (q = 0; q < nb2 && bestb[q] != bi; q++) ;
+                            if (q < nb2) { if (tt < bestt[q]) bestt[q] = tt; continue; }
+                            if (nb2 < 4) { bestb[nb2] = bi; bestt[nb2] = tt; nb2++; continue; }
+                            for (j = 0, q = 0; j < 4; j++) if (bestt[j] > bestt[q]) q = j;
+                            if (tt < bestt[q]) { bestb[q] = bi; bestt[q] = tt; }
+                        }
+                    }
+                }
+                rlog("pick %.2f,%.2f: %d batches on the ray", pts[pk][0], pts[pk][1], nb2);
+                for (k3 = 0; k3 < nb2; k3++) {
+                    const DrawBatch *db = &rc->batches[bestb[k3]];
+                    int bb = db->bsp;
+                    const uint8_t *sb = (bb >= 0 && (uint32_t)bb < rc->nbsps && rc->bsps) ? rc->bsps[bb] : NULL;
+                    char nm[33] = "?";
+                    if (readable(sb, 0x40)) { memcpy(nm, sb + 4, 32); nm[32] = 0; }
+                    rlog("  at distance %d: batch %lu bsp %d '%s' info %08lx tex %lux%lu dtx %lx tris %lu trans %d tool %d wm %d wmvis %d sky %d",
+                         (int)(bestt[k3] * sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])), (unsigned long)bestb[k3], bb, nm,
+                         readable(sb, 0x4C) ? (unsigned long)RD32(sb, 0x48) : 0ul,
+                         db->tex ? (unsigned long)db->tex->w : 0ul, db->tex ? (unsigned long)db->tex->h : 0ul,
+                         db->tex ? (unsigned long)db->tex->dtxflags : 0ul, (unsigned long)(db->count / 3), db->trans, db->tool,
+                         (bb >= 0 && (uint32_t)bb < rc->nbsps) ? rc->wm[bb] : -1, (bb >= 0 && (uint32_t)bb < rc->nbsps) ? rc->wmvis[bb] : -1,
+                         (bb >= 0 && (uint32_t)bb < rc->nbsps) ? rc->sky[bb] : -1);
+                }
+            }
+        }
         {
             static int srlog;
             if (pass == 1 && skyroom && srlog < 3 && (skyroom_skipped || g_burst_dump)) {
@@ -6531,6 +6598,7 @@ static void __cdecl r_delete_context(void *ctx)
     lm_release(rc);
     if (rc->cvb) ID3D11Buffer_Release(rc->cvb);
     free(rc->vcol);
+    free(rc->cpuv);
     free(rc->dlm); free(rc->dgv); free(rc->dvert); free(rc->anim_state);
     free(rc->bsps);
     free(rc->bsp_xf);
