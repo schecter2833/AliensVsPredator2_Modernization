@@ -649,3 +649,16 @@ stdcall argument count. `avp2m_video 0` turns it off.
   - After every object, stock draws a quad in the light-scale colour with INVDESTCOLOR / ZERO, which inverts the scene.
   - The overlay `alien_overlay1.dtx` is a white DXT5 texture whose alpha is 0 in the middle and about 160 at the edges, so the inversion turns it into a dark vignette.
 - Stock fog colour goes through sqrt(c / 512) x 255 (`d3d_PackSqrtRGB`).
+
+## Launch, alien intro cutscene, sky
+
+- **Intro movies.** `+NoMovies 1` (the game's own variable, `g_vtDisableMovies` in InterfaceMgr) skips the logo movies and the AvP intro. The launchers pass it.
+- **Launch splash.** The 640x480 splash is drawn over the whole screen with `ScaleSurfaceToSurface`. The menu zoom shows only the middle 640x480 page enlarged, so it cropped the splash. A frame that draws the splash is now shown whole, at 4:3.
+- **Cursor.** Before the game first calls `ShowCursor`, the engine recentres the cursor every frame. `WM_SETCURSOR` now hides the arrow during that time.
+- **Models with more than 64 pieces.** These were skipped, which hid the intro's power loader (68 pieces). The limit is now 256.
+- **Sky objects** (stock `d3d_DrawSkyObjects`):
+  - They are painted in list order with no depth test or write.
+  - Each is tinted by its colour and alpha, and is translucent or additive according to its first surface.
+  - Only faces whose front points at the sky camera are drawn. Triangles are wound to their polygon's plane normal so that culling works.
+  - Sky fog uses the level's fog colour over `SkyFogNearZ`..`SkyFogFarZ` from the sky camera. The intro sets it to -500..500.
+- **Sky portals.** Stock's PVS never shows what lies behind `SURF_SKY` polygons. The intro has a starfield box in the PhysicsBSP 5,500-10,000 units out, and we drew it through the portal holes. Portals are now drawn first, depth only, and mark the stencil. Afterwards their depth is reset to the far plane where they stayed in front, so models still show against the sky.
