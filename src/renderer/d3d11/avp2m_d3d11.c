@@ -194,6 +194,8 @@ static int g_light_flags = 1;     /* cvar avp2m_lightflags: lights obey FLAG_ONL
 static int g_splash_frame;        /* this frame drew the launch splash over the whole screen: no menu zoom */
 static int g_sky_step = -1;       /* avp2m_skydiag: during a burst, each image shows one sky object */
 static int g_sky_drawn = -2;      /* the sky object the last frame showed alone (-1: all) */
+static float g_sky_fog[2] = { 0, 2000 };   /* SkyFogNearZ / SkyFogFarZ: stock fogs the sky objects over these */
+static int g_fog_sky;             /* write_dlights_f: use the sky fog distances (sky pass) */
 static int g_burst_dump;          /* set when a burst starts: the next frame logs every visible object */
 static int g_vision = 1;          /* cvar avp2m_vision: follow the vision-mode console variables InvertHack and LMFullBright */
 static int g_lm_fullbright;       /* engine console variable LMFullBright (alien Hunting vision): world drawn at texture brightness */
@@ -256,6 +258,12 @@ static void read_fog(void)
     g_fog[7] = cvar_float("VFogMinY", 0); g_fog[8] = cvar_float("VFogMaxY", 1300);
     g_fog[9] = cvar_float("VFogMinYVal", 0.5f); g_fog[10] = cvar_float("VFogMaxYVal", 0);
     g_fog[11] = cvar_float("VFogDensity", 1800);
+    {
+        float sn = cvar_float("SkyFogNearZ", 0), sf = cvar_float("SkyFogFarZ", 2000);
+        static int slog;
+        if ((sn != g_sky_fog[0] || sf != g_sky_fog[1] || !slog) && slog < 20) { slog++; rlog("sky fog: near %d far %d", (int)sn, (int)sf); }
+        g_sky_fog[0] = sn; g_sky_fog[1] = sf;
+    }
     {
         static int flog;
         static float last[12];
@@ -4501,6 +4509,7 @@ logged_dl:;
         }
         fb[3] = 1;
         fb[4] = g_fog[3]; fb[5] = g_fog[4]; fb[6] = g_fog[5]; fb[7] = g_fog[6];
+        if (g_fog_sky) { fb[4] = g_sky_fog[0]; fb[5] = g_sky_fog[1]; fb[6] = 0; }   /* stock d3d_CalcSkyFogAlpha: plain distance fog */
         fb[8] = g_fog[7]; fb[9] = g_fog[8]; fb[10] = g_fog[9]; fb[11] = g_fog[10];
         fb[12] = g_fog[11] != 0 ? 255.0f / g_fog[11] : 0; fb[13] = campos[0]; fb[14] = campos[1]; fb[15] = campos[2];
     }
@@ -4921,6 +4930,7 @@ static void render_world(const uint8_t *sd)
         if (nso > 254) nso = 254;
         if (!readable(list, nso * 4)) nso = 0;
         g_sky_drawn = (g_sky_step >= 0 && (uint32_t)g_sky_step < nso) ? g_sky_step : -1;
+        int skyfog = -1, skyfog_on = cvar_int("avp2m_skyfog", g_parity);
         for (so = 0; so < nso; so++) {
             const uint8_t *o = RDPTR(list, so * 4);
             if (g_sky_drawn >= 0 && (int)so != g_sky_drawn) continue;
@@ -4928,6 +4938,15 @@ static void render_world(const uint8_t *sd)
             int mode = -1;   /* 0 solid, 1 alpha, 2 additive */
             if (!readable(o, 0x200) || o[OBJ_TYPE] != 2 || !(RD32(o, OBJ_FLAGS) & 1)) continue;
             tint[0] = o[0x94] / 255.0f; tint[1] = o[0x95] / 255.0f; tint[2] = o[0x96] / 255.0f; tint[3] = o[0x97] / 255.0f;
+            {   /* stock: the level's fog colour over SkyFogNearZ..SkyFogFarZ from the sky camera, unless FLAG_FOGDISABLE */
+                int want = skyfog_on && !(RD32(o, OBJ_FLAGS) & 0x80);
+                if (want != skyfog) {
+                    skyfog = want;
+                    g_fog_sky = 1;
+                    write_dlights_f(skypos, 0, want);
+                    g_fog_sky = 0;
+                }
+            }
             for (bi = 0; bi < rc->nbatches; bi++) {
                 ID3D11ShaderResourceView *srv[2];
                 int bb = rc->batches[bi].bsp, lp = rc->batches[bi].lmpage, want;
