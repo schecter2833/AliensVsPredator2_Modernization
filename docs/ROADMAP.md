@@ -48,7 +48,7 @@ Client-side only, so no effect on multiplayer.
 - [x] Primal Hunt predator `exp1s1` "white sky": it was 310 texture-less blocker surfaces (surface flags 0x01000160, texture handle 0) drawn white in front of the sky. They are now skipped (`avp2m_untextured 1` draws them). Other tested levels have 0-5 such surfaces
 - [x] Arbitrary resolutions: native desktop resolution (tested 3440x1440), menus zoomed from their 640x480 page, Hor+ level FOV, square-pixel menu scenes
 - [ ] High refresh rates
-- [ ] Draw only what's visible (the level's PVS): today every VisBSP leaf polygon is drawn every frame; stock's visibility would cut the GPU work and remove the need for special cases like the sky-portal depth pass. First version written (`avp2m_pvs 1`, off by default, AVP2 only): calls the engine's own vis query from the camera each frame and draws the visible triangles indexed; to be tested in game, then Primal Hunt
+- [ ] Draw only what's visible (the level's PVS): today every VisBSP leaf polygon is drawn every frame; stock's visibility would cut the GPU work and remove the need for special cases like the sky-portal depth pass. First version written (`avp2m_pvs 1`, off by default, AVP2 and Primal Hunt): calls the engine's own vis query from the camera each frame and draws the visible triangles indexed; to be tested in game
 - [x] Correct HUD/menu scaling at 21:9 (3440x1440 with the AVP2 master server patch); 16:9 still to check
 - [x] Borderless fullscreen with aspect-correct scaling; window centered correctly on wide displays
 - [ ] Gamma that doesn't change the desktop; smoother alt-tab
@@ -89,7 +89,6 @@ An injected DLL that patches `lithtech.exe` at runtime. The files on disk are ne
 - [ ] Frame-time / physics fix for high FPS (movement, jumping and wall-walking break above ~60 FPS)
   - [x] World runs fast above 100 FPS: server tick gate in memory (`avp2m_worldtick`), AVP2 1.0.9.6 and Primal Hunt (same function and fields in both builds; Primal Hunt's to be checked in game)
   - [x] Animation time truncated to whole milliseconds (M-11: the fraction carried at the 5 client sites and once per server tick, `avp2m_animms`) and the engine clock from the performance counter (M-12: `time_GetTime`, `avp2m_qpcclock`), in memory for AVP2 and Primal Hunt; to be checked in game. The game's own menu clock (`CWinUtil::GetTime`, GetTickCount) is still to do
-  - [x] Level visibility (PVS) for Primal Hunt too (same world tree layout, avp2src ltworld.h)
   - [x] Per-frame amounts in the game code: movement stop threshold, minimum move, crouch/ladder damping (avp2src M-14), in memory in cshell.dll, AVP2 and PH (`avp2m_movefix`, off until tested)
   - [ ] M-14 remainder: debris bounce stop, spark chance (client effects)
 - [x] Raw mouse input / acceleration: not needed. The engine already reads DirectInput deltas (no Windows pointer acceleration) and pins the Windows cursor to the window centre every frame, so menus and mouselook work in scaled fullscreen. Cursor calls are hooked and logged (`src/compat/cursor_hooks.c`); game-mode-sized `ClipCursor` rectangles would be mapped to the shown image
