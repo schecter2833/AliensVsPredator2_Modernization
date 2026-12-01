@@ -4,6 +4,8 @@
 /* Frame-rate fixes for the original engine, in memory (see timing_fixes.c). */
 typedef void (*timing_fix_log_fn)(const char *what);
 
+/* Which engine build the fixes recognised: 0 AVP2 1.0.9.6, 1 Primal Hunt, -1 unknown (after install). */
+int avp2m_engine_build(void);
 /* Install every fix whose original code is found; returns how many. Call once, on the main thread. */
 int avp2m_install_timing_fixes(timing_fix_log_fn log);
 /* Switch the server tick gate on or off at run time (cvar avp2m_worldtick). */

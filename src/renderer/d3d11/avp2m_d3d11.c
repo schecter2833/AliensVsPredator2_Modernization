@@ -299,7 +299,7 @@ static int g_mdl_cull = 1;    /* cvar avp2m_mdlcull: cull back faces of all mode
 static int g_level_frame;     /* a level scene (draw mode 1) was rendered since the last present */
 static int g_menu_zoom = -1;  /* cvar avp2m_menuzoom: scale the game's 640x480 menus to the window height */  /* cvar avp2m_twincull: 0 off, 1 cull CCW-wound (stock D3DCULL_CCW), 2 cull CW-wound */
 
-typedef struct DrawBatch { RTexture *tex; void *shared; int lmpage; int bsp; UINT first, count; int trans; int tool; int portal; float bmin[3], bmax[3]; } DrawBatch;
+typedef struct DrawBatch { RTexture *tex; void *shared; int lmpage; int bsp; UINT first, count; int trans; int tool; int portal; float bmin[3], bmax[3]; UINT ib_first, ib_count; } DrawBatch;
 
 /* Lightmap atlas pages (built per world at load). */
 #define LM_PAGE 2048
@@ -340,6 +340,15 @@ typedef struct RenderContext {
     uint32_t *anim_state;            /* last seen frame A/B/blend/intensity per anim */
     uint32_t nanim_state;
     WVertex *cpuv;                   /* the vertex buffer's contents, for diagnostics (screen picks) */
+    /* avp2m_pvs: the level's visibility. Triangles of polygons the VisBSP's leaves list can be culled
+       to the leaves the engine's vis query reaches from the camera, as stock draws */
+    const uint8_t **pvs_polys;       /* sorted, unique */
+    uint32_t npvs;
+    uint32_t *pvs_stamp;             /* per pvs polygon: the frame it was seen */
+    int32_t *tri_pvs;                /* per triangle: index into pvs_polys, -1 = always drawn */
+    uint32_t ntris;
+    ID3D11Buffer *ib;                /* dynamic: the visible triangles' indices, batch by batch */
+    uint32_t *ibcpu;
 } RenderContext;
 static RenderContext *g_cur_ctx;
 static float g_lmscale = 1.0f;       /* cvar avp2m_lmscale x100 */
@@ -2180,7 +2189,7 @@ static void lm_release(RenderContext *rc)
     rc->nlmpages = 0;
 }
 
-typedef struct BuildTri { int bsp; RTexture *tex; int lmpage; WVertex v[3]; uint32_t col[3]; int dyn; uint8_t corner[3]; uint8_t trans; uint8_t tool; uint8_t portal; } BuildTri;
+typedef struct BuildTri { int bsp; RTexture *tex; int lmpage; WVertex v[3]; uint32_t col[3]; int dyn; uint8_t corner[3]; uint8_t trans; uint8_t tool; uint8_t portal; uint8_t pvs; const uint8_t *poly; } BuildTri;
 
 static int cmp_tri(const void *a, const void *b)
 {
@@ -2235,7 +2244,7 @@ static void build_world(RenderContext *rc)
 {
     const uint8_t *world = (const uint8_t *)rc->world;
     const uint8_t *list, *vis_bsp = NULL;
-    int bsp_trans = 0, portal = 0;
+    int bsp_trans = 0, portal = 0, inpvs = 0;
     float probe_x = (float)cvar_int("avp2m_probex", 0), probe_y = (float)cvar_int("avp2m_probey", 0),
           probe_z = (float)cvar_int("avp2m_probez", 0), probe_r = (float)cvar_int("avp2m_prober", 0);
     uint32_t nprobe = 0;
@@ -2519,6 +2528,7 @@ static void build_world(RenderContext *rc)
             }
             covered = 0;
             borrow = NULL;
+            inpvs = 0;
             if (portal) {
                 /* every copy is kept: depth only, duplicates do no harm */
             } else if (g_visbsp_mode == 5) {
@@ -2527,6 +2537,7 @@ static void build_world(RenderContext *rc)
                 if ((RD32(bsp, 0x48) & 0x3C) && !(RD32(bsp, 0x48) & 0x02)) {
                     if (!leafpoly_has(poly)) { visdup++; continue; }
                     visdraw++;
+                    inpvs = 1;
                 }
             } else if (g_visbsp_mode == 4) {
                 /* avp2m_visbsp 4: as stock, only the engine's vis BSP among the main world and VisBSP */
@@ -2740,6 +2751,8 @@ static void build_world(RenderContext *rc)
                 /* no shading bit at all (not lightmapped, vertex-lit, flat or fullbright): editor tool
                    brushes such as the OCCLUDER walls in PH exh3s2; hidden outside the sky */
                 tris[n].portal = (uint8_t)portal;
+                tris[n].pvs = (uint8_t)inpvs;
+                tris[n].poly = poly;
                 tris[n].tool = portal ? 0 : (sflags & (0x20 | 0x40 | SURF_LIGHTMAP | 0x800 | 0x1000)) ? 0 : 1;
                 tris[n].corner[0] = 0; tris[n].corner[1] = (uint8_t)k; tris[n].corner[2] = (uint8_t)(k + 1);
                 tris[n].col[0] = lmpage >= 0 ? 0xFF000000u : have_vc ? vcols[0] : unlit_full ? 0x00FFFFFFu : 0x00808080u;
@@ -2880,6 +2893,39 @@ static void build_world(RenderContext *rc)
             }
         }
         if (rc->vcount) rc->cpuv = verts; else free(verts);
+        if (rc->vcount) {   /* avp2m_pvs: which triangles belong to polygons the leaves list */
+            uint32_t npv = 0, k2;
+            rc->tri_pvs = (int32_t *)malloc(n * sizeof *rc->tri_pvs);
+            rc->pvs_polys = (const uint8_t **)malloc(n * sizeof *rc->pvs_polys);
+            if (rc->tri_pvs && rc->pvs_polys) {
+                for (i = 0; i < n; i++) if (tris[i].pvs) rc->pvs_polys[npv++] = tris[i].poly;
+                qsort(rc->pvs_polys, npv, sizeof *rc->pvs_polys, cmp_ptr);
+                for (i = 0, k2 = 0; i < npv; i++)
+                    if (!k2 || rc->pvs_polys[k2 - 1] != rc->pvs_polys[i]) rc->pvs_polys[k2++] = rc->pvs_polys[i];
+                rc->npvs = k2;
+                rc->pvs_stamp = (uint32_t *)calloc(k2 ? k2 : 1, sizeof *rc->pvs_stamp);
+                for (i = 0; i < n; i++) {
+                    rc->tri_pvs[i] = -1;
+                    if (tris[i].pvs) {
+                        uint32_t lo = 0, hi = rc->npvs;
+                        while (lo < hi) { uint32_t mid = (lo + hi) / 2; if ((uintptr_t)rc->pvs_polys[mid] < (uintptr_t)tris[i].poly) lo = mid + 1; else hi = mid; }
+                        if (lo < rc->npvs && rc->pvs_polys[lo] == tris[i].poly) rc->tri_pvs[i] = (int32_t)lo;
+                    }
+                }
+                rc->ntris = (uint32_t)n;
+                rc->ibcpu = (uint32_t *)malloc(n * 3 * sizeof *rc->ibcpu);
+                if (rc->ibcpu) {
+                    D3D11_BUFFER_DESC ibd;
+                    memset(&ibd, 0, sizeof ibd);
+                    ibd.ByteWidth = (UINT)(n * 3 * 4);
+                    ibd.Usage = D3D11_USAGE_DYNAMIC;
+                    ibd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+                    ibd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+                    if (FAILED(ID3D11Device_CreateBuffer(g_dev, &ibd, NULL, &rc->ib))) rc->ib = NULL;
+                }
+                rlog("world: %lu polygons under the level's visibility (avp2m_pvs)", (unsigned long)rc->npvs);
+            }
+        }
     }
     free(tris);
     lm_upload(rc, &lb);
@@ -4740,6 +4786,104 @@ static void update_light_anims(RenderContext *rc)
     }
 }
 
+
+/* ---- avp2m_pvs: the level's visibility, as stock (AVP2-Reconstructed d3dren tagnodes.cpp d3d_TagVisibleLeaves).
+   The engine's world tree (MainWorld +0x6C, a C++ object; its vtable slot 0x14 is DoVisQuery) is asked from
+   the camera: its vis container runs the BSP's leaf visibility lists from the camera's leaf and calls back
+   for each leaf it reaches (Leaf: +0x20 WorldPoly **m_Polies, +0x24 m_nPolies). AVP2 1.0.9.6 only for now
+   (Primal Hunt's world tree is to be checked). ---- */
+typedef struct VisReq {
+    uint32_t obj_array;               /* 0x00 NOA_Objects */
+    float view[3];                    /* 0x04 */
+    float radius;                     /* 0x10 */
+    void (__cdecl *add_object)(void *obj, void *user);   /* 0x14 */
+    void *get_objects;                /* 0x18 NULL: the engine's default */
+    void *user;                       /* 0x1C */
+    void (__cdecl *leaf)(const uint8_t *leaf, void *user);   /* 0x20 */
+    int (__cdecl *portal)(const void *portal);               /* 0x24 */
+    void *node_filter;                /* 0x28 NULL: accept every node */
+    float box_min[3], box_max[3];     /* 0x2C, 0x38 filled by the engine */
+    void *tree;                       /* 0x44 */
+    uint8_t spare[0x40];              /* room, in case */
+} VisReq;
+typedef void (__attribute__((thiscall)) *DoVisQueryFn)(void *tree, VisReq *req);
+
+static RenderContext *g_pvs_rc;
+static uint32_t g_pvs_frame = 1, g_pvs_leaves, g_pvs_hits;
+static void __cdecl pvs_add_object(void *obj, void *user) { (void)obj; (void)user; }
+static int __cdecl pvs_portal(const void *portal) { (void)portal; return 1; }   /* stock: in the view frustum; open = conservative */
+static void __cdecl pvs_leaf(const uint8_t *leaf, void *user)
+{
+    RenderContext *rc = g_pvs_rc;
+    const uint8_t *const *polys;
+    uint32_t n, i;
+    (void)user;
+    g_pvs_leaves++;
+    if (!rc || !readable(leaf, 0x30)) return;
+    polys = (const uint8_t *const *)RDPTR(leaf, 0x20);
+    n = RD32(leaf, 0x24);
+    if (!n || n > 100000 || !readable(polys, n * 4)) return;
+    for (i = 0; i < n; i++) {
+        uint32_t lo = 0, hi = rc->npvs;
+        const uint8_t *p = polys[i];
+        while (lo < hi) { uint32_t mid = (lo + hi) / 2; if ((uintptr_t)rc->pvs_polys[mid] < (uintptr_t)p) lo = mid + 1; else hi = mid; }
+        if (lo < rc->npvs && rc->pvs_polys[lo] == p) { rc->pvs_stamp[lo] = g_pvs_frame; g_pvs_hits++; }
+    }
+}
+
+/* Runs the vis query and writes the visible triangles' indices, batch by batch. 1 when the main pass should
+   draw indexed (culled), 0 to draw everything. */
+static int pvs_prepare(RenderContext *rc, const float *campos)
+{
+    const uint8_t *world = (const uint8_t *)rc->world, *tree, *vt;
+    DoVisQueryFn fn;
+    VisReq req;
+    D3D11_MAPPED_SUBRESOURCE ms;
+    uint32_t bi, cur = 0, t;
+    static int logged;
+    if (!rc->ib || !rc->ibcpu || !rc->tri_pvs || !rc->npvs || avp2m_engine_build() != 0) return 0;
+    tree = world + 0x6C;
+    if (!readable(tree, 8) || !readable((vt = RDPTR(tree, 0)), 0x18)) return 0;
+    fn = (DoVisQueryFn)(uintptr_t)RD32(vt, 0x14);
+    if ((uintptr_t)fn < 0x00401000u || (uintptr_t)fn > 0x004C0000u) return 0;   /* lithtech.exe code only */
+    memset(&req, 0, sizeof req);
+    req.view[0] = campos[0]; req.view[1] = campos[1]; req.view[2] = campos[2];
+    req.radius = 10000.0f;
+    req.add_object = pvs_add_object;
+    req.leaf = pvs_leaf;
+    req.portal = pvs_portal;
+    g_pvs_rc = rc;
+    g_pvs_frame++;
+    if (!g_pvs_frame) g_pvs_frame = 1;
+    g_pvs_leaves = g_pvs_hits = 0;
+    fn((void *)tree, &req);
+    g_pvs_rc = NULL;
+    if (!g_pvs_leaves || !g_pvs_hits) {
+        if (logged < 3) { logged++; rlog("pvs: the vis query reached %lu leaves, %lu of our polygons: drawing everything", (unsigned long)g_pvs_leaves, (unsigned long)g_pvs_hits); }
+        return 0;
+    }
+    for (bi = 0; bi < rc->nbatches; bi++) {
+        DrawBatch *db = &rc->batches[bi];
+        UINT t0 = db->first / 3, t1 = (db->first + db->count) / 3;
+        db->ib_first = cur;
+        for (t = t0; t < t1 && t < rc->ntris; t++) {
+            int32_t k = rc->tri_pvs[t];
+            if (k >= 0 && rc->pvs_stamp[k] != g_pvs_frame) continue;
+            rc->ibcpu[cur++] = t * 3; rc->ibcpu[cur++] = t * 3 + 1; rc->ibcpu[cur++] = t * 3 + 2;
+        }
+        db->ib_count = cur - db->ib_first;
+    }
+    if (FAILED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)rc->ib, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) return 0;
+    memcpy(ms.pData, rc->ibcpu, cur * 4);
+    ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)rc->ib, 0);
+    if (logged < 6 || g_burst_dump) {
+        logged++;
+        rlog("pvs: %lu leaves, %lu polygon hits, %lu of %lu triangles drawn", (unsigned long)g_pvs_leaves,
+             (unsigned long)g_pvs_hits, (unsigned long)(cur / 3), (unsigned long)rc->ntris);
+    }
+    return 1;
+}
+
 static void render_world(const uint8_t *sd)
 {
     RenderContext *rc;
@@ -5001,7 +5145,7 @@ static void render_world(const uint8_t *sd)
         }
         if (pass == 1) write_dlights(pos, 1);
        int tpass;
-       int skyroom = 0, skyroom_skipped = 0;
+       int skyroom = 0, skyroom_skipped = 0, pvs_on = 0;
        float sbmin[3], sbmax[3];
        if (pass == 1 && nsky && cvar_int("avp2m_skyroom", 1)) {
            const float *bm = (const float *)(sd + SD_SKY_MIN);
@@ -5102,6 +5246,11 @@ static void render_world(const uint8_t *sd)
             if (plog < 2 && nport) { plog++; rlog("sky portals: %d batches drawn depth-only before the level", nport); }
         }
        }
+       pvs_on = 0;
+       if (pass == 1 && cvar_int("avp2m_pvs", 0) && pvs_prepare(rc, pos)) {
+           pvs_on = 1;
+           ID3D11DeviceContext_IASetIndexBuffer(g_ctx, rc->ib, DXGI_FORMAT_R32_UINT, 0);
+       }
        for (tpass = 0; tpass < 2; tpass++) {
         cur_add = 0;
         if (tpass == 1) {   /* translucent world surfaces: blended, depth-tested, no depth write */
@@ -5187,7 +5336,11 @@ static void render_world(const uint8_t *sd)
                 if (!g_ps_nc && nc == 1) nc = 0;
                 if (nc != cur_nc) { ID3D11DeviceContext_PSSetShader(g_ctx, nc == 2 ? g_ps_fb : nc == 1 ? g_ps_nc : g_ps3d, NULL, 0); cur_nc = nc; }
             }
-            ID3D11DeviceContext_Draw(g_ctx, rc->batches[bi].count, rc->batches[bi].first);
+            if (pvs_on) {
+                if (rc->batches[bi].ib_count)
+                    ID3D11DeviceContext_DrawIndexed(g_ctx, rc->batches[bi].ib_count, rc->batches[bi].ib_first, 0);
+            } else
+                ID3D11DeviceContext_Draw(g_ctx, rc->batches[bi].count, rc->batches[bi].first);
         }
         if (tpass == 1) {
             ID3D11DeviceContext_PSSetShader(g_ctx, g_ps3d, NULL, 0);
@@ -6758,6 +6911,11 @@ static void __cdecl r_delete_context(void *ctx)
     if (rc->cvb) ID3D11Buffer_Release(rc->cvb);
     free(rc->vcol);
     free(rc->cpuv);
+    free(rc->pvs_polys);
+    free(rc->pvs_stamp);
+    free(rc->tri_pvs);
+    free(rc->ibcpu);
+    SAFE_RELEASE(rc->ib, ID3D11Buffer);
     free(rc->dlm); free(rc->dgv); free(rc->dvert); free(rc->anim_state);
     free(rc->bsps);
     free(rc->bsp_xf);

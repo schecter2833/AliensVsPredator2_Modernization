@@ -319,6 +319,8 @@ int avp2m_install_timing_fixes(timing_fix_log_fn log)
     return n;
 }
 
+int avp2m_engine_build(void) { return g_exe; }
+
 void avp2m_timing_fix_enable(int server_gate) { g_srv_on = server_gate != 0; }
 void avp2m_timing_fix_options(int anim_ms, int qpc_clock) { g_animms_on = anim_ms != 0; g_qpc_on = qpc_clock != 0; }
 

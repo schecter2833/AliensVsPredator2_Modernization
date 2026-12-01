@@ -48,7 +48,7 @@ Client-side only, so no effect on multiplayer.
 - [x] Primal Hunt predator `exp1s1` "white sky": it was 310 texture-less blocker surfaces (surface flags 0x01000160, texture handle 0) drawn white in front of the sky. They are now skipped (`avp2m_untextured 1` draws them). Other tested levels have 0-5 such surfaces
 - [x] Arbitrary resolutions: native desktop resolution (tested 3440x1440), menus zoomed from their 640x480 page, Hor+ level FOV, square-pixel menu scenes
 - [ ] High refresh rates
-- [ ] Draw only what's visible (the level's PVS): today every VisBSP leaf polygon is drawn every frame; stock's visibility would cut the GPU work and remove the need for special cases like the sky-portal depth pass
+- [ ] Draw only what's visible (the level's PVS): today every VisBSP leaf polygon is drawn every frame; stock's visibility would cut the GPU work and remove the need for special cases like the sky-portal depth pass. First version written (`avp2m_pvs 1`, off by default, AVP2 only): calls the engine's own vis query from the camera each frame and draws the visible triangles indexed; to be tested in game, then Primal Hunt
 - [x] Correct HUD/menu scaling at 21:9 (3440x1440 with the AVP2 master server patch); 16:9 still to check
 - [x] Borderless fullscreen with aspect-correct scaling; window centered correctly on wide displays
 - [ ] Gamma that doesn't change the desktop; smoother alt-tab
