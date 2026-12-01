@@ -201,6 +201,40 @@ static void *__attribute__((thiscall)) my_warp_link(void *folder, int32_t str, u
     return g_addlink(folder, str, cmd, help);
 }
 
+/* The species model beside the menu: CFolderSingle::Render (slot 7) shows the
+   ScaleFX named in the folder's m_FXNames for the selected link.  While one
+   of the AVP2 links is selected, lend it AVP2's names (still defined in
+   Primal Hunt's FX.txt), and forget the last model shown whenever the
+   selection moves between the two columns, so it is made again. */
+#define R_GETSELECTED 0x000032B0u /* CBaseFolder::GetSelectedControl */
+#define OFF_LASTCHAR 0xAB0u
+#define OFF_FXNAMES 0xABCu        /* MarineFX, PredatorFX0, PredatorFX1, AlienFX; 128 bytes each */
+typedef int (__attribute__((thiscall)) *render_fn)(void *, void *);
+typedef uint8_t *(__attribute__((thiscall)) *getsel_fn)(void *);
+static render_fn g_render;
+static int g_model_ours = -1;
+static int __attribute__((thiscall)) my_render(void *folder, void *surf)
+{
+    static const char k_names[4][16] = { "Sp_Marine", "Sp_Predator", "Sp_Laser", "Sp_Drone" };
+    uint8_t *f = (uint8_t *)folder;
+    uint8_t *sel = ((getsel_fn)(g_cs + R_GETSELECTED))(folder);
+    uint32_t cmd = sel ? *(uint32_t *)(sel + 0x8) : 0;
+    int ours = g_on && cmd >= CMD_BASE + 0x13 && cmd <= CMD_BASE + 0x15;
+    char keep[4][128];
+    int r;
+    if (ours != g_model_ours) {
+        *(int32_t *)(f + OFF_LASTCHAR) = -1;
+        g_model_ours = ours;
+    }
+    if (!ours) return g_render(folder, surf);
+    memcpy(keep, f + OFF_FXNAMES, sizeof keep);
+    memset(f + OFF_FXNAMES, 0, sizeof keep);
+    for (r = 0; r < 4; r++) lstrcpyA((char *)f + OFF_FXNAMES + r * 128, k_names[r]);
+    r = g_render(folder, surf);
+    memcpy(f + OFF_FXNAMES, keep, sizeof keep);
+    return r;
+}
+
 static uint32_t __attribute__((thiscall)) my_oncmd(void *folder, uint32_t cmd, uint32_t p1, uint32_t p2)
 {
     if (cmd >= CMD_BASE + 0x13 && cmd <= CMD_BASE + 0x15) {
@@ -336,6 +370,8 @@ void avp2m_unified_menu(int on, void (*log)(const char *))
     put_call(b + R_WARP_CALL, (void *)my_warp_link);
     put_call(b + R_STATUS_CALL, (void *)my_status);
     put_slot(&((void **)(b + R_SINGLE_VT))[1], (void *)my_oncmd);
+    g_render = (render_fn)((void **)(b + R_SINGLE_VT))[7];
+    put_slot(&((void **)(b + R_SINGLE_VT))[7], (void *)my_render);
     put_slot(&((void **)(b + R_LEVEL_VT))[10], (void *)my_onfocus);
     if (log) log("unified menu: AVP2 Marine, Predator and Alien campaigns added to the single-player menu (avp2m_unified)");
 }
