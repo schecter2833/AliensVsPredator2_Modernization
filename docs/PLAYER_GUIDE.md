@@ -13,7 +13,7 @@ gives you the original game back.
      Hunt reads its data from there.
 3. Run `AVP2M_Launcher.exe`. Choose your settings and press **Play**.
 
-The `PLAY_AVP2.bat` and `PLAY_PRIMAL_HUNT.bat` files in the release do the same without a window.
+The `PLAY_AVP2_MODERN.bat` and `PLAY_PRIMAL_HUNT_MODERN.bat` files in the release do the same without a window.
 
 **To go back to the original:** start the game the usual way (Steam, or the game's own launcher). Nothing else is
 needed; you can also delete the two files.
