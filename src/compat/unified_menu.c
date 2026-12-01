@@ -206,18 +206,19 @@ static void *__attribute__((thiscall)) my_warp_link(void *folder, int32_t str, u
    of the AVP2 links is selected, lend it AVP2's names (still defined in
    Primal Hunt's FX.txt), and forget the last model shown whenever the
    selection moves between the two columns, so it is made again. */
-#define R_GETSELECTED 0x000032B0u /* CBaseFolder::GetSelectedControl */
+#define R_GETCONTROL 0x000032B0u  /* CBaseFolder::GetControl(index), thiscall */
+#define OFF_SELECTION 0xD0u       /* CBaseFolder::m_nSelection */
 #define OFF_LASTCHAR 0xAB0u
 #define OFF_FXNAMES 0xABCu        /* MarineFX, PredatorFX0, PredatorFX1, AlienFX; 128 bytes each */
 typedef int (__attribute__((thiscall)) *render_fn)(void *, void *);
-typedef uint8_t *(__attribute__((thiscall)) *getsel_fn)(void *);
+typedef uint8_t *(__attribute__((thiscall)) *getctrl_fn)(void *, int32_t);
 static render_fn g_render;
 static int g_model_ours = -1;
 static int __attribute__((thiscall)) my_render(void *folder, void *surf)
 {
     static const char k_names[4][16] = { "Sp_Marine", "Sp_Predator", "Sp_Laser", "Sp_Drone" };
     uint8_t *f = (uint8_t *)folder;
-    uint8_t *sel = ((getsel_fn)(g_cs + R_GETSELECTED))(folder);
+    uint8_t *sel = ((getctrl_fn)(g_cs + R_GETCONTROL))(folder, *(int32_t *)(f + OFF_SELECTION));
     uint32_t cmd = sel ? *(uint32_t *)(sel + 0x8) : 0;
     int ours = g_on && cmd >= CMD_BASE + 0x13 && cmd <= CMD_BASE + 0x15;
     char keep[4][128];
