@@ -191,6 +191,7 @@ static int g_light_add_poly = 1;  /* engine console variable LightAddPoly (stock
 static float g_hor_factor = 1.0f;       /* Hor+ widening of the current scene (target width / 4:3 width) */
 static int g_wide_overlays = 1;         /* cvar avp2m_wideoverlay: full-view camera overlays cover the wide screen */
 static int g_light_flags = 1;     /* cvar avp2m_lightflags: lights obey FLAG_ONLYLIGHTWORLD / FLAG_ONLYLIGHTOBJECTS */
+static int g_splash_frame;        /* this frame drew the launch splash over the whole screen: no menu zoom */
 static int g_burst_dump;          /* set when a burst starts: the next frame logs every visible object */
 static int g_vision = 1;          /* cvar avp2m_vision: follow the vision-mode console variables InvertHack and LMFullBright */
 static int g_lm_fullbright;       /* engine console variable LMFullBright (alien Hunting vision): world drawn at texture brightness */
@@ -2675,6 +2676,21 @@ static void build_world(RenderContext *rc)
                         tris[n].v[c].lu = tris[n].v[c].lv = 0;
                     }
                 }
+                if (c == 3 && readable(plane, 12)) {
+                    /* wind every triangle so its geometric normal is the polygon's plane normal: front faces are then
+                       clockwise on screen, and the sky pass can drop the back faces as stock does (it draws a sky
+                       polygon only when the sky camera is on the front side of its plane) */
+                    float e1[3], e2[3], cx, cy, cz;
+                    e1[0] = tris[n].v[1].x - tris[n].v[0].x; e1[1] = tris[n].v[1].y - tris[n].v[0].y; e1[2] = tris[n].v[1].z - tris[n].v[0].z;
+                    e2[0] = tris[n].v[2].x - tris[n].v[0].x; e2[1] = tris[n].v[2].y - tris[n].v[0].y; e2[2] = tris[n].v[2].z - tris[n].v[0].z;
+                    cx = e1[1] * e2[2] - e1[2] * e2[1]; cy = e1[2] * e2[0] - e1[0] * e2[2]; cz = e1[0] * e2[1] - e1[1] * e2[0];
+                    if (cx * plane[0] + cy * plane[1] + cz * plane[2] < 0) {
+                        WVertex tv = tris[n].v[1]; uint32_t tc = tris[n].col[1]; uint8_t tk = tris[n].corner[1];
+                        tris[n].v[1] = tris[n].v[2]; tris[n].v[2] = tv;
+                        tris[n].col[1] = tris[n].col[2]; tris[n].col[2] = tc;
+                        tris[n].corner[1] = tris[n].corner[2]; tris[n].corner[2] = tk;
+                    }
+                }
                 if (c == 3) n++;
             }
             total_polys++;
@@ -4867,6 +4883,11 @@ static void render_world(const uint8_t *sd)
         uint32_t nso = RD32(sd, SD_SKY_COUNT), so;
         ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_off, 0);
         if (g_ps_wt) ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_wt, NULL, 0);
+        {   /* only the faces whose front side looks at the sky camera (stock: DistTo(sky position) > 0); a
+               starfield shell seen from inside shows nothing. 1: clockwise is front, 2: the other way, 0: both */
+            int sc = cvar_int("avp2m_skycull", 1);
+            if (sc == 1 || sc == 2) ID3D11DeviceContext_RSSetState(g_ctx, g_rast_cull[sc - 1]);
+        }
         if (nso > 254) nso = 254;
         if (!readable(list, nso * 4)) nso = 0;
         for (so = 0; so < nso; so++) {
@@ -4900,6 +4921,7 @@ static void render_world(const uint8_t *sd)
             }
         }
         ID3D11DeviceContext_PSSetShader(g_ctx, g_ps3d, NULL, 0);
+        ID3D11DeviceContext_RSSetState(g_ctx, g_rast);
         cur_nc = 0;
         ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
         ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_on, 0);
@@ -5967,12 +5989,16 @@ static void present_frame(void)
 
     flush_hud();
     g_hud_frame = 0;
+    {   /* the splash is drawn over the whole screen, not on the menus' 640x480 page */
+        static int was;
+        if (g_splash_frame != was) { rlog("present: launch splash %s", g_splash_frame ? "shown whole (no menu zoom)" : "done"); was = g_splash_frame; }
+    }
     {
         static DWORD zl;
         DWORD nowz = GetTickCount();
         if (g_menu_zoom < 0 || nowz - zl > 2000) { g_menu_zoom = cvar_int("avp2m_menuzoom", 1); zl = nowz; }
     }
-    if (g_menu_zoom && !g_level_frame && g_w >= 960 && g_h >= 720) {
+    if (g_menu_zoom && !g_level_frame && !g_splash_frame && g_w >= 960 && g_h >= 720) {
         /* Menus and loading screens: the game (and the master server patches) draws them as a 640x480 page in
            the middle of any larger resolution. Scale that page to the window height, like a 640x480 game. */
         float mx = (float)((g_w - 640) / 2), my = (float)((g_h - 480) / 2);
@@ -6010,6 +6036,7 @@ static void present_frame(void)
     push_quad(g_rt_srv, OPT2D_SOLID, x0, y0, x0 + dw, y0 + dh, 0, 0, 1, 1, 0xFFFFFFFFu);
     }
     g_level_frame = 0;
+    g_splash_frame = 0;
     flush_batch();
     ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &none);
 
@@ -6367,6 +6394,7 @@ static void __cdecl r_blit_to_screen(BlitRequest *req)
             long w = (long)((float)g_h * (float)sw / (float)sh + 0.5f);
             pb.left = ((long)g_w - w) / 2; pb.right = pb.left + w; pb.top = 0; pb.bottom = (long)g_h;
             dr = &pb;
+            g_splash_frame = 1;
             if (g_white_srv && !(g_hud_frame && g_nhud < MAX_HUD_QUADS)) {   /* black bars, whatever was on screen */
                 push_quad(g_white_srv, OPT2D_SOLID, 0, 0, (float)pb.left, (float)g_h, 0, 0, 1, 1, 0xFF000000u);
                 push_quad(g_white_srv, OPT2D_SOLID, (float)pb.right, 0, (float)g_w, (float)g_h, 0, 0, 1, 1, 0xFF000000u);
