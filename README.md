@@ -20,6 +20,8 @@ A community project to modernize **Aliens versus Predator 2** (Monolith, 2001) a
 
 ## Trying it
 
+Players: see the **[player guide](docs/PLAYER_GUIDE.md)** for installing, the launcher's settings and troubleshooting.
+
 1. Install AVP2 (patched to 1.0.9.6) and, if you want, Primal Hunt. Keep a copy of the folder if you like to experiment.
 2. Download the latest release zip and copy `avp2m_d3d11.ren` and `PLAY_AVP2_MODERN.bat` into your AVP2 folder (next to `lithtech.exe`). For Primal Hunt, copy `avp2m_d3d11.ren` and `PLAY_PRIMAL_HUNT_MODERN.bat` into the Primal Hunt folder; the launcher also reads data from your AVP2 folder (set `AVP2DIR` in it if AVP2 isn't in the default place).
 3. Run the launcher. It starts `lithtech.exe` with `+RenderDll avp2m_d3d11.ren` and skips the intro movies (`SKIPMOVIES=0` in the launcher to watch them).
