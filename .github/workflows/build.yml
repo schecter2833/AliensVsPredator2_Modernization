@@ -1,0 +1,45 @@
+# Builds the renderer (and the launcher) on every push and pull request, and keeps the files as a build
+# artifact of the run (Actions tab -> the run -> Artifacts). Nothing is published: releases stay manual.
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x86:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 (i686) and CMake
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-i686 binutils-mingw-w64-i686 cmake ninja-build
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-i686.cmake
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Check the renderer exports
+        run: |
+          i686-w64-mingw32-objdump -p build/avp2m_d3d11.ren | grep -q "RenderDLLSetup" || \
+            (echo "renderer exports missing"; exit 1)
+
+      - name: Release zip (artifact only)
+        run: python3 tools/make_release.py --ren build/avp2m_d3d11.ren --out dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: avp2m-${{ github.sha }}
+          path: |
+            build/avp2m_d3d11.ren
+            build/avp2m_trace.ren
+            dist/*.zip
+          if-no-files-found: error
