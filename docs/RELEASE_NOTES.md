@@ -1,6 +1,6 @@
 # Release notes
 
-## Next release (since 0.3.0-test1)
+## 0.4.0 (since 0.3.0-test1)
 
 The 3D world now matches the original renderer. We checked it against screenshots of the original game on the alien intro cutscene, the first alien, marine and predator levels, and in multiplayer.
 
@@ -19,6 +19,16 @@ The 3D world now matches the original renderer. We checked it against screenshot
   - Sprites are lit by the level.
 - **Which level surfaces are drawn** now follows the level's own visibility BSP, as the original does in play.
 
+### New launcher
+
+- `AVP2M_Launcher.exe` replaces the .bat files. Put it in your AVP2 or Primal Hunt folder, choose the resolution, window or full screen, VSync and frame cap, intro movies, weapon view, HDR, sharpening and the options below, then press Play. Settings are saved next to it. The .bat launchers still work.
+
+### Sharper picture: AMD FSR 1
+
+- `avp2m_sharpen` (percent, 0 = off; try 30-60) sharpens the picture with AMD FSR 1's RCAS.
+- `avp2m_fsr 1` upscales with AMD FSR 1 (EASU) when the game runs at a lower resolution than your screen, instead of a plain blur. For example, run 2560x1080 on a 3440x1440 screen.
+- Both are off by default.
+
 ### Launch and video
 
 - The intro movies play through new DirectDraw stand-ins. The launchers skip them by default: set `SKIPMOVIES=0` to watch.
@@ -29,12 +39,21 @@ The 3D world now matches the original renderer. We checked it against screenshot
 
 - Target markers stay on their targets: the predator's auto-target and lock-on brackets, and the smart gun's tracking.
 - New option `avp2m_vmfov` (0 to 100) for the weapon view on wide screens. It's off by default.
+- New option `avp2m_scope43`: the rail gun scope keeps its 4:3 shape, with black beside it, instead of being stretched. It's off by default.
 
 ### Frame rate
 
 - The world no longer runs fast above 100 frames a second, in AVP2 and in Primal Hunt. The game's world tick is limited to every 10 ms in memory; `avp2m_worldtick 0` turns this off.
 - Animations, and the rate of fire that weapon animations drive, no longer run slow at high frame rates. The engine used to drop part of a millisecond every frame; `avp2m_animms 0` turns this fix off.
-- The engine clock is precise to below a millisecond (it uses the performance counter); `avp2m_qpcclock 0` turns this off.
+- The engine clock, and the game's own clock, are precise to below a millisecond (they use the performance counter); `avp2m_qpcclock 0` turns this off.
+
+### Being tested (off by default)
+
+- `avp2m_movefix 1`: movement and effects as at 60 frames a second at any frame rate.
+  - Stopping from slow speeds, crouch and ladder sliding, and the smallest moves.
+  - How soon debris and shells stop bouncing.
+  - How often fires throw sparks.
+- `avp2m_pvs 1`: draw only the level surfaces the level's own visibility reaches, as the original does (AVP2 and Primal Hunt). Tell us if any wall goes missing.
 
 ### For bug reports
 
@@ -43,5 +62,4 @@ The 3D world now matches the original renderer. We checked it against screenshot
 ### Known issues
 
 - At 21:9 the weapon and hands can show their edges at the sides. Try `avp2m_vmfov` and tell us which value looks right.
-- Zoom scopes may look stretched sideways on wide screens. Aim is not affected.
-- Some movement amounts in the game code still apply once per frame (stopping, crouch and ladder damping); that fix is still to come.
+- Zoom scopes may look stretched sideways on wide screens; try `avp2m_scope43 1` for the rail gun. Aim is not affected.
