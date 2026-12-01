@@ -97,4 +97,6 @@ Help is welcome, especially from people who know reverse engineering, Direct3D/V
 
 GPL-3.0. See [LICENSE](LICENSE).
 
+Third-party code: the renderer embeds AMD FidelityFX Super Resolution 1 (`third_party/fidelityfx-fsr`, MIT licence, copyright Advanced Micro Devices, Inc.).
+
 *Aliens vs. Predator 2 is a trademark of its respective owners. This project is not affiliated with or endorsed by Monolith Productions, Fox Interactive, Sierra, Disney or Warner Bros.*

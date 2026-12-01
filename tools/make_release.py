@@ -167,6 +167,9 @@ def main():
         ('README.txt', crlf(INSTALL.format(version=version, rule='=' * (49 + len(version))))),
         ('RELEASE_NOTES.txt', crlf('Built %s from commit %s\n\n%s' % (datetime.date.today().isoformat(), commit, notes))),
         ('LICENSE.txt', crlf(open(os.path.join(ROOT, 'LICENSE'), encoding='utf-8').read())),
+        ('THIRD_PARTY_LICENSES.txt', crlf('The renderer embeds AMD FidelityFX Super Resolution 1 (FSR 1).\n\n' +
+                                          open(os.path.join(ROOT, 'third_party', 'fidelityfx-fsr', 'LICENSE.txt'),
+                                               encoding='utf-8').read())),
     ]
     for name, _ in files:   # this project's files only
         ext = os.path.splitext(name)[1].lower()

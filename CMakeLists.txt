@@ -25,6 +25,7 @@ target_link_libraries(avp2m_trace PRIVATE user32 kernel32)
 # avp2m_d3d11.ren: Direct3D 11 renderer (milestone 1: 2D + presentation)
 add_library(avp2m_d3d11 SHARED
   src/renderer/d3d11/avp2m_d3d11.c
+  src/renderer/d3d11/fsr.c
   src/compat/game_fixes.c
   src/compat/timing_fixes.c
   src/compat/cursor_hooks.c

@@ -25,6 +25,7 @@
 #include "../../compat/cursor_hooks.h"
 #include "../../compat/screenpos_hook.h"
 #include "../../compat/movement_fix.h"
+#include "fsr.h"
 #include <stddef.h>
 #include <string.h>
 #include <math.h>
@@ -954,6 +955,7 @@ static void release_device(void)
     SAFE_RELEASE(g_vs_fs, ID3D11VertexShader);
     SAFE_RELEASE(g_ps_tonemap, ID3D11PixelShader);
     SAFE_RELEASE(g_cb_tm, ID3D11Buffer);
+    avp2m_fsr_release();
     SAFE_RELEASE(g_cbw, ID3D11Buffer);
     SAFE_RELEASE(g_spr_vb, ID3D11Buffer);
     SAFE_RELEASE(g_spr_cvb, ID3D11Buffer);
@@ -6405,6 +6407,7 @@ static void limit_frame_rate(void)
     }
 }
 
+static void plain_log(const char *what);
 static void present_frame(void)
 {
     uint32_t cw, ch;
@@ -6477,10 +6480,23 @@ static void present_frame(void)
     y0 = ((float)g_bb_h - dh) * 0.5f;
     g_disp_y0 = y0;
 
-    bind_pipeline(g_bb_rtv, (float)g_bb_w, (float)g_bb_h,
-                  (s == 1.0f) ? g_samp_point : g_samp_linear);
     ID3D11DeviceContext_ClearRenderTargetView(g_ctx, g_bb_rtv, black);
-    push_quad(g_rt_srv, OPT2D_SOLID, x0, y0, x0 + dw, y0 + dh, 0, 0, 1, 1, 0xFFFFFFFFu);
+    {   /* AMD FSR 1 (fsr.c): avp2m_fsr upscales with EASU when the window is larger than the game picture,
+           avp2m_sharpen (percent) sharpens with RCAS; read every 2 s */
+        static DWORD fl;
+        static int fsr = -1, sharpen;
+        DWORD nowf = GetTickCount();
+        if (fsr < 0 || nowf - fl > 2000) { fsr = cvar_int("avp2m_fsr", 0); sharpen = cvar_int("avp2m_sharpen", 0); fl = nowf; }
+        if (fsr || sharpen > 0) flush_batch();   /* whatever is queued for the game target first */
+        if ((fsr || sharpen > 0) &&
+            avp2m_fsr_present(g_dev, g_ctx, g_rt_srv, g_tw, g_h, g_samp_linear, g_bb_rtv, x0, y0, dw, dh, fsr, sharpen, plain_log)) {
+            bind_pipeline(g_bb_rtv, (float)g_bb_w, (float)g_bb_h, g_samp_linear);   /* the 2D state, for what follows */
+        } else {
+            bind_pipeline(g_bb_rtv, (float)g_bb_w, (float)g_bb_h,
+                          (s == 1.0f) ? g_samp_point : g_samp_linear);
+            push_quad(g_rt_srv, OPT2D_SOLID, x0, y0, x0 + dw, y0 + dh, 0, 0, 1, 1, 0xFFFFFFFFu);
+        }
+    }
     }
     g_level_frame = 0;
     g_splash_frame = 0;
