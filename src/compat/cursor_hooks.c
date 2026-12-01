@@ -112,8 +112,8 @@ static BOOL WINAPI hook_GetCursorPos(POINT *pt)
     return r;
 }
 
-/* Replace one user32 import in a module. Returns 1 if patched. */
-static int patch_import(HMODULE mod, const char *name, void *hook, void **orig)
+/* Replace one import of a module (from dll). Returns 1 if patched. */
+int avp2m_patch_import(HMODULE mod, const char *dll, const char *name, void *hook, void **orig)
 {
     uint8_t *base = (uint8_t *)mod;
     IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)base;
@@ -127,7 +127,7 @@ static int patch_import(HMODULE mod, const char *name, void *hook, void **orig)
     if (!rva) return 0;
     for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + rva); imp->Name; imp++) {
         IMAGE_THUNK_DATA32 *names, *addrs;
-        if (lstrcmpiA((const char *)(base + imp->Name), "user32.dll")) continue;
+        if (lstrcmpiA((const char *)(base + imp->Name), dll)) continue;
         names = (IMAGE_THUNK_DATA32 *)(base + (imp->OriginalFirstThunk ? imp->OriginalFirstThunk : imp->FirstThunk));
         addrs = (IMAGE_THUNK_DATA32 *)(base + imp->FirstThunk);
         for (; names->u1.AddressOfData; names++, addrs++) {
@@ -137,7 +137,7 @@ static int patch_import(HMODULE mod, const char *name, void *hook, void **orig)
             ibn = (IMAGE_IMPORT_BY_NAME *)(base + names->u1.AddressOfData);
             if (strcmp((const char *)ibn->Name, name)) continue;
             if ((void *)(uintptr_t)addrs->u1.Function == hook) return 0;
-            if (!*orig) *orig = (void *)(uintptr_t)addrs->u1.Function;
+            if (orig && !*orig) *orig = (void *)(uintptr_t)addrs->u1.Function;
             if (!VirtualProtect(&addrs->u1.Function, 4, PAGE_READWRITE, &old)) return 0;
             addrs->u1.Function = (DWORD)(uintptr_t)hook;
             VirtualProtect(&addrs->u1.Function, 4, old, &old);
@@ -145,6 +145,11 @@ static int patch_import(HMODULE mod, const char *name, void *hook, void **orig)
         }
     }
     return 0;
+}
+
+static int patch_import(HMODULE mod, const char *name, void *hook, void **orig)
+{
+    return avp2m_patch_import(mod, "user32.dll", name, hook, orig);
 }
 
 void avp2m_cursor_hooks_init(cursor_log_fn log, cursor_map_fn map, void *user)

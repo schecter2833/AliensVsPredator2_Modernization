@@ -1,5 +1,6 @@
 #ifndef AVP2M_CURSOR_HOOKS_H
 #define AVP2M_CURSOR_HOOKS_H
+#include <windows.h>
 
 /* Hooks for the Windows cursor calls of the game modules (see cursor_hooks.c). */
 #define CURSOR_MAP_RECT  0   /* data: RECT in screen coordinates, as the game passed it */
@@ -15,5 +16,8 @@ int avp2m_hook_cursor_apis(void);
 int avp2m_game_cursor_visible(void);
 /* 1 once the game has called ShowCursor (its menus are up); before that it only recentres the cursor. */
 int avp2m_game_cursor_started(void);
+
+/* Replace one import of a module (dll name, function name); *orig gets the old address. 1 if patched. */
+int avp2m_patch_import(HMODULE mod, const char *dll, const char *name, void *hook, void **orig);
 
 #endif

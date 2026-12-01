@@ -45,6 +45,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "timing_fixes.h"
+#include "cursor_hooks.h"
 
 #define SRV_STATE   0x198
 #define SRV_FLAGS   0x19C
@@ -257,6 +258,38 @@ static int install_qpc_clock(void)
     *(int32_t *)(f + 1) = (int32_t)((uint8_t *)(uintptr_t)qpc_gettime - (f + 5));
     VirtualProtect(f, 5, old, &old);
     FlushInstructionCache(GetCurrentProcess(), f, 5);
+    return 1;
+}
+
+/* ---- T3b: the game's clock (cshell.dll CWinUtil::GetTime: GetTickCount / 1000, 10-16 ms steps; the menus'
+   model animations and other game timers) from the performance counter, in whole milliseconds as
+   GetTickCount gives them, lined up with GetTickCount when hooked (avp2src M-12) ---- */
+static DWORD (WINAPI *g_real_gtc)(void);
+static LARGE_INTEGER g_gtc_q0;
+static DWORD g_gtc0;
+
+static DWORD WINAPI hook_GetTickCount(void)
+{
+    LARGE_INTEGER now;
+    if (!g_qpc_on || g_qpc_freq.QuadPart <= 0) return g_real_gtc();
+    QueryPerformanceCounter(&now);
+    return g_gtc0 + (DWORD)((now.QuadPart - g_gtc_q0.QuadPart) * 1000 / g_qpc_freq.QuadPart);
+}
+
+int avp2m_hook_game_clock(timing_fix_log_fn log)
+{
+    static HMODULE done;
+    HMODULE m = GetModuleHandleA("cshell.dll");
+    if (!m || m == done || g_exe < 0) return 0;
+    done = m;
+    if (g_qpc_freq.QuadPart <= 0 && !QueryPerformanceFrequency(&g_qpc_freq)) return 0;
+    if (!g_real_gtc) {
+        g_real_gtc = (DWORD (WINAPI *)(void))(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetTickCount");
+        QueryPerformanceCounter(&g_gtc_q0);
+        g_gtc0 = g_real_gtc();
+    }
+    if (!avp2m_patch_import(m, "kernel32.dll", "GetTickCount", (void *)hook_GetTickCount, NULL)) return 0;
+    if (log) log("cshell.dll GetTickCount from the performance counter (the game's clock in 1 ms steps)");
     return 1;
 }
 
