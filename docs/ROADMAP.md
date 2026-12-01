@@ -103,6 +103,7 @@ An injected DLL that patches `lithtech.exe` at runtime. The files on disk are ne
 - [ ] Compatibility test harness: a stock client against our server, and our client against a stock server
 
 ## Phase 4: Open engine reimplementation
+- [ ] **First step: build AVP2-Reconstructed and confirm it matches.** [lemiur/AVP2-Reconstructed](https://github.com/lemiur/AVP2-Reconstructed) (GPL-2.0-or-later, compatible with this project's GPL-3.0) rebuilds AVP2 1.0.9.6's `lithtech.exe` and `d3d.ren` byte for byte. Set up its toolchain, build it, compare the output against the hashes in [hashes.md](hashes.md), and run the game with the rebuilt exe (single player, then multiplayer against stock servers). A matching build becomes the base for engine fixes in source (high-frame-rate physics, launcher integration, later 64-bit). Check first whether multiplayer servers verify the engine executable; the 1.0.9.6 file check covers the game modules
 - [ ] Replacement `server.dll` (dedicated server) that hosts stock clients
 - [ ] Replacement `lithtech.exe` that loads stock `CShell.DLL` / `Object.LTO` through the original interfaces
 - [ ] Sound backend in place of Miles (`mss32.dll`), e.g. OpenAL Soft
