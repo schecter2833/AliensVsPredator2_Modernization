@@ -226,8 +226,13 @@ void avp2m_unified_watch(int (*get_on)(void), void (*log)(const char *))
     g_get_on = get_on;
     g_log = log;
     if (avp2m_engine_build() != 1 || g_loadlib) return;
-    avp2m_patch_import(GetModuleHandleA(NULL), "KERNEL32.dll", "LoadLibraryA", (void *)my_loadlib, (void **)&g_loadlib);
-    if (GetModuleHandleA("cshell.dll")) avp2m_unified_menu(get_on(), log);   /* already loaded */
+    if (!avp2m_patch_import(GetModuleHandleA(NULL), "KERNEL32.dll", "LoadLibraryA", (void *)my_loadlib, (void **)&g_loadlib)) {
+        if (log) log("unified menu: could not watch LoadLibraryA");
+    }
+    if (GetModuleHandleA("cshell.dll")) {
+        if (log) log("unified menu: cshell.dll was already loaded when the renderer started");
+        avp2m_unified_menu(get_on(), log);
+    }
 }
 
 void avp2m_unified_menu(int on, void (*log)(const char *))
