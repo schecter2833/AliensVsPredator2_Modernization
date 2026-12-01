@@ -83,7 +83,14 @@ static void load_settings(void)
     g_s.phfixes = ini_int("phfixes", 0);
     g_s.browsersafe = ini_int("browsersafety", 0);
     g_s.pvs = ini_int("pvs", 0);
-    g_s.unified = ini_int("unified", 1);
+    {
+        /* On by default only where the merged data is there (only built by hand so far). */
+        char m[MAX_PATH * 2];
+        DWORD at;
+        _snprintf(m, sizeof m, "%s\\avp2m_merge", g_dir); m[sizeof m - 1] = 0;
+        at = GetFileAttributesA(m);
+        g_s.unified = ini_int("unified", at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0);
+    }
     ini_str("resolution", "", g_s.res, sizeof g_s.res);
     ini_str("extra", "", g_s.extra, sizeof g_s.extra);
 }
