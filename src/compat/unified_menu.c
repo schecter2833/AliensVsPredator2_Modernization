@@ -8,8 +8,8 @@
  * menu part, in PHCShell.dll in memory, with avp2m_unified 1 (which the launcher sets with the merged list):
  *
  *   - The single-player menu (CFolderSingle::Build) gets three more links before "Warp": AVP2 Marine, AVP2
- *     Predator, AVP2 Alien. Their labels are string ids 47000-47005, which lithtech.exe's LoadStringA (cres.dll)
- *     answers from here; the game's string table has no such text.
+ *     Predator, AVP2 Alien. Their labels are string ids 47000-47005, which the engine's FormatString answers from here
+ *     (hooked in the client interface's vtable); the game's string table has no such text.
  *   - Choosing one (CFolderSingle::OnCommand) remembers the AvP2 campaign and opens the same species folder as
  *     Corporate / Predator / Predalien.
  *   - While that folder has the focus (CFolderCampaignLevel::OnFocus), the species' campaign in the mission
@@ -41,6 +41,7 @@
 #define R_STATUS_CALL      0x00041D0Cu   /* call HandleMissionStatus */
 #define R_STATUS           0x00041E00u
 #define R_MISSIONMGR       0x001F7B20u   /* g_pMissionMgr */
+#define R_LTCLIENT         0x001F7024u   /* g_pLTClient */
 #define OFF_CAMPAIGNS      0x1178
 #define CAMPAIGN_SIZE      0x1FC
 #define OFF_SPECIES        0xAAC          /* CFolderCampaignLevel::m_Species */
@@ -83,14 +84,12 @@ typedef void *(__attribute__((thiscall)) *AddLinkFn)(void *folder, int32_t str, 
 typedef uint32_t (__attribute__((thiscall)) *OnCommandFn)(void *folder, uint32_t cmd, uint32_t p1, uint32_t p2);
 typedef void (__attribute__((thiscall)) *OnFocusFn)(void *folder, int32_t focus);
 typedef int32_t (__attribute__((thiscall)) *StatusFn)(void *imgr);
-typedef int (WINAPI *LoadStringAFn)(HINSTANCE, UINT, LPSTR, int);
 
 static uint8_t *g_cs;                /* PHCShell.dll base */
 static AddLinkFn g_addlink;
 static OnCommandFn g_oncmd;
 static OnFocusFn g_onfocus;
 static StatusFn g_status;
-static LoadStringAFn g_loadstring;
 static volatile int g_on;
 static int g_species = -1;           /* the AvP2 campaign chosen in the menu, or -1 */
 static int g_swapped = -1;           /* species whose campaign holds AvP2's now */
@@ -98,22 +97,46 @@ static Campaign g_saved;
 static int32_t g_saved_showall;
 static void (*g_log)(const char *);
 
-static int WINAPI my_loadstring(HINSTANCE inst, UINT id, LPSTR buf, int n)
+/* The labels: ILTClient::FormatString (vtable +0xB8, cdecl: this, id, ...) of the engine's client interface
+   answers ids 47000-47005 with an HSTRING made by its CreateString (+0xC0, thiscall); other ids go on to the
+   engine. (lithtech.exe's LoadStringA can't be used: Primal Hunt's phcli.dll takes it over.) */
+void *__cdecl avp2m_unified_text(void *self, int idx)
 {
-    if (id >= ID_LABEL && id < ID_LABEL + 6 && buf && n > 0) {
-        const char *t = k_text[id - ID_LABEL];
-        int l = (int)strlen(t);
-        if (l > n - 1) l = n - 1;
-        memcpy(buf, t, l);
-        buf[l] = 0;
-        return l;
-    }
-    return g_loadstring(inst, id, buf, n);
+    void *(__attribute__((thiscall)) *create)(void *, const char *) =
+        (void *(__attribute__((thiscall)) *)(void *, const char *))(*(void ***)self)[0xC0 / 4];
+    return create(self, k_text[idx]);
+}
+__asm__(".text\n.globl _avp2m_unified_format\n_avp2m_unified_format:\n"
+        "  movl 8(%esp), %eax\n  subl $47000, %eax\n  cmpl $6, %eax\n  jae 1f\n"
+        "  pushl %eax\n  pushl 8(%esp)\n  call _avp2m_unified_text\n  addl $8, %esp\n  ret\n"
+        "1:\n  jmp *_g_unified_format_orig\n");
+void *g_unified_format_orig;
+void avp2m_unified_format(void);
+
+static void hook_format(void)
+{
+    void ***client = *(void ****)(g_cs + R_LTCLIENT), **vt, **slot;
+    DWORD old;
+    if (!client || !*client) return;
+    vt = *client;
+    slot = &vt[0xB8 / 4];
+    if (*slot == (void *)avp2m_unified_format) return;
+    g_unified_format_orig = *slot;
+    if (!VirtualProtect(slot, 4, PAGE_READWRITE, &old)) return;
+    *slot = (void *)avp2m_unified_format;
+    VirtualProtect(slot, 4, old, &old);
+    if (g_log) g_log("unified menu: labels from ILTClient::FormatString");
 }
 
 /* In place of AddLink("Warp") in CFolderSingle::Build: our three links first. */
 static void *__attribute__((thiscall)) my_warp_link(void *folder, int32_t str, uint32_t cmd, int32_t help)
 {
+    {
+        char msg[160];
+        wsprintfA(msg, "unified menu: single-player menu being built (folder %p, on %d)", folder, g_on);
+        if (g_log) g_log(msg);
+    }
+    if (g_on) hook_format();
     if (g_on) {
         static const uint32_t stock[3] = { 0x13, 0x14, 0x15 };   /* Marine, Predator, Alien */
         static const int32_t fx[3] = { 1, 2, 3 };                  /* the species picture (Param1), as the stock links */
@@ -121,6 +144,11 @@ static void *__attribute__((thiscall)) my_warp_link(void *folder, int32_t str, u
         for (i = 0; i < 3; i++) {
             uint8_t *c = (uint8_t *)g_addlink(folder, ID_LABEL + i, CMD_BASE + stock[i], ID_LABEL + 3 + i);
             if (c) *(int32_t *)(c + 0xC) = fx[i];
+            if (g_log) {
+                char msg[96];
+                wsprintfA(msg, "unified menu: link %d added: control %p", i, c);
+                g_log(msg);
+            }
         }
     }
     return g_addlink(folder, str, cmd, help);
@@ -250,11 +278,6 @@ void avp2m_unified_menu(int on, void (*log)(const char *))
     if (!sites_ok(b)) {
         if (log && told != m) log("unified menu: PHCShell.dll not recognised, AVP2 campaigns not added");
         told = m;
-        return;
-    }
-    if (!g_loadstring &&
-        !avp2m_patch_import(GetModuleHandleA(NULL), "USER32.dll", "LoadStringA", (void *)my_loadstring, (void **)&g_loadstring)) {
-        if (log) log("unified menu: could not hook LoadStringA, AVP2 campaigns not added");
         return;
     }
     g_cs = b;
