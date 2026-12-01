@@ -3,8 +3,8 @@
 
     python tools/make_release.py --ren build/avp2m_d3d11.ren [--version 0.4.0] [--out dist]
 
-The zip holds only this project's own files: the renderer, two launchers (AVP2 and Primal Hunt), an
-install guide, the release notes and the licence. It never contains game files: the script refuses to
+The zip holds only this project's own files: the renderer, the launcher program, two .bat launchers (AVP2
+and Primal Hunt), an install guide, the release notes and the licence. It never contains game files: the script refuses to
 pack anything with a game-file extension other than our own renderer, and checks the renderer is ours
 (it carries the avp2m version string).
 """
@@ -92,6 +92,13 @@ INSTALL - AVP2
      (the one with lithtech.exe, e.g. C:\\Program Files (x86)\\Aliens vs. Predator 2).
   2. Run PLAY_AVP2_MODERN.bat.
 
+EASIEST: THE LAUNCHER (AVP2 OR PRIMAL HUNT)
+  1. Copy avp2m_d3d11.ren and AVP2M_Launcher.exe into your game folder (next to lithtech.exe).
+  2. Run AVP2M_Launcher.exe. It finds out which game the folder holds, lets you choose the
+     resolution, frame cap, sharpening and the other settings, and starts the game.
+     For Primal Hunt, give it your AVP2 folder (Primal Hunt reads data from it).
+  The .bat launchers below do the same without a window.
+
 INSTALL - PRIMAL HUNT
   1. Copy avp2m_d3d11.ren and PLAY_PRIMAL_HUNT_MODERN.bat into your Primal Hunt folder.
   2. If AVP2 is not installed in "C:\\Program Files (x86)\\Aliens vs. Predator 2", open
@@ -142,6 +149,8 @@ def main():
     ap.add_argument('--ren', default=os.path.join(ROOT, 'build', 'avp2m_d3d11.ren'))
     ap.add_argument('--version', help='release version (default: the renderer source RENDERER_VERSION)')
     ap.add_argument('--out', default=os.path.join(ROOT, 'dist'))
+    ap.add_argument('--launcher', default=os.path.join(ROOT, 'build', 'AVP2M_Launcher.exe'),
+                    help='our launcher (packed when it exists and carries this version)')
     a = ap.parse_args()
 
     src = open(os.path.join(ROOT, 'src', 'renderer', 'd3d11', 'avp2m_d3d11.c'), encoding='utf-8', errors='replace').read()
@@ -171,9 +180,18 @@ def main():
                                           open(os.path.join(ROOT, 'third_party', 'fidelityfx-fsr', 'LICENSE.txt'),
                                                encoding='utf-8').read())),
     ]
+    ours = set()   # our own executables, checked by the marker they carry
+    if a.launcher and os.path.exists(a.launcher):
+        exe = open(a.launcher, 'rb').read()
+        if ('avp2m launcher ' + srcver).encode() not in exe:
+            sys.exit('%s does not look like this project\'s launcher (marker for %s not found)' % (a.launcher, srcver))
+        files.insert(1, ('AVP2M_Launcher.exe', exe))
+        ours.add('AVP2M_Launcher.exe')
+    else:
+        print('note: no launcher at %s, packing without it' % a.launcher)
     for name, _ in files:   # this project's files only
         ext = os.path.splitext(name)[1].lower()
-        if ext in GAME_EXT:
+        if ext in GAME_EXT and name not in ours:
             sys.exit('refusing to pack %s: game-file extension' % name)
     os.makedirs(a.out, exist_ok=True)
     out = os.path.join(a.out, title + '.zip')
@@ -182,7 +200,7 @@ def main():
             z.writestr(title + '/' + name, data)
     with zipfile.ZipFile(out) as z:   # check what went in
         names = z.namelist()
-        bad = [n for n in names if os.path.splitext(n)[1].lower() in GAME_EXT]
+        bad = [n for n in names if os.path.splitext(n)[1].lower() in GAME_EXT and n.split('/')[-1] not in ours]
         if bad:
             os.remove(out)
             sys.exit('game files in the zip: %s' % bad)
