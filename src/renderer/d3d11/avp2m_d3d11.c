@@ -449,11 +449,16 @@ static const char k_hlsl_pn[] =
     "Texture2D t : register(t0); SamplerState s : register(s0);\n"
     /* displacement (avp2m_displace): height guessed from the skin itself, its brightness against the area around
        it (a fine mip against a coarser one), so no height maps are needed; bright stands out, dark sinks */
-    "float dheight(float2 uv) { uint w, h, nl; t.GetDimensions(0, w, h, nl); float L = max(log2(max(w, h) / 128.0), 0);\n"
-    "  float a = dot(t.SampleLevel(s, uv, L).rgb, 0.333), b = dot(t.SampleLevel(s, uv, L + 2.5).rgb, 0.333);\n"
-    "  return clamp((a - b) * 5, -1, 1); }\n"
+    "float lum4(float2 uv, float l, float2 e) { return dot(t.SampleLevel(s, uv + float2(e.x, e.y), l).rgb + t.SampleLevel(s, uv + float2(-e.x, e.y), l).rgb\n"
+    "  + t.SampleLevel(s, uv + float2(e.x, -e.y), l).rgb + t.SampleLevel(s, uv - e, l).rgb, 0.0833); }\n"
+    /* broad shapes only: a blurred band (about 64 texels across the skin against 8), so painted grime and fine
+       speckle don't become lumps; the band is the same whatever the skin's size (upscaled or stock) */
+    "float dheight(float2 uv) { uint w, h, nl; t.GetDimensions(0, w, h, nl); float sz = max(w, h); float L = max(log2(sz / 64.0), 0);\n"
+    "  float2 e = 0.75 / (sz / exp2(L));\n"
+    "  float a = lum4(uv, L, e), b = lum4(uv, L + 3, e * 8);\n"
+    "  return clamp((a - b) * 4, -1, 1); }\n"
     /* world units at full height, by kind (msp.z): aliens most, predaliens, then predators and marines; eggs etc. by relief */
-    "float damp() { float g = msp.z; return pnp.w * (g > 2.5 ? 2.5 : g > 1.5 ? 1.0 : g > 0.5 ? 3.0 : 0) * (mcam.w > 0 ? mcam.w : 1); }\n"
+    "float damp() { float g = msp.z; return pnp.w * (g > 2.5 ? 2.5 : g > 1.5 ? 0.6 : g > 0.5 ? 3.0 : 0) * (mcam.w > 0 ? mcam.w : 1); }\n"
     "struct VI { float3 p : POSITION; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 n : NORMAL; };\n"
     "struct CP { float3 wp : WPOS; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 n : NORMAL; };\n"
     "struct VO { float4 p : SV_Position; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 wp : TEXCOORD2; };\n"
