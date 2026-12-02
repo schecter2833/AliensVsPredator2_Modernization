@@ -15,5 +15,7 @@ int avp2m_texmods_present(void);                          /* is there a mods\tex
 const char *avp2m_texmods_root(void);
 int avp2m_texmod_load(const char *name, TexModImage *out); /* name: the texture's path in the archives */
 void avp2m_texmod_free(TexModImage *img);
+/* a normal map from the picture's brightness; k scales the slopes */
+int avp2m_texmod_normalmap(const TexModImage *src, TexModImage *out, float k);
 
 #endif

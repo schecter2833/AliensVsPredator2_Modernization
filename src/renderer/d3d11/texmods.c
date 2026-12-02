@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <math.h>
 #include "texmods.h"
 
 static const GUID k_clsid_wic = { 0xcacaf262, 0x9370, 0x4615, { 0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a } };
@@ -57,6 +58,81 @@ const char *avp2m_texmods_root(void)
     return g_state > 0 ? g_root : NULL;
 }
 
+/* Levels 1.. of the chain from level 0, box filtered. */
+static void build_mips(TexModImage *img)
+{
+    uint32_t lv;
+    img->mips = 1;
+    for (lv = 1; lv < TEXMOD_MAX_MIPS; lv++) {
+        uint32_t pw = img->w >> (lv - 1), ph = img->h >> (lv - 1), cw, ch, x, y;
+        const uint8_t *s;
+        uint8_t *d;
+        if (!pw) pw = 1;
+        if (!ph) ph = 1;
+        if (pw == 1 && ph == 1) break;
+        cw = pw > 1 ? pw / 2 : 1;
+        ch = ph > 1 ? ph / 2 : 1;
+        s = img->pix[lv - 1];
+        d = (uint8_t *)malloc((size_t)cw * ch * 4);
+        if (!d) break;
+        for (y = 0; y < ch; y++) for (x = 0; x < cw; x++) {
+            uint32_t x0 = x * 2 < pw ? x * 2 : pw - 1, x1 = x * 2 + 1 < pw ? x * 2 + 1 : pw - 1;
+            uint32_t y0 = y * 2 < ph ? y * 2 : ph - 1, y1 = y * 2 + 1 < ph ? y * 2 + 1 : ph - 1;
+            int c;
+            for (c = 0; c < 4; c++)
+                d[(y * cw + x) * 4 + c] = (uint8_t)((s[(y0 * pw + x0) * 4 + c] + s[(y0 * pw + x1) * 4 + c] +
+                                                     s[(y1 * pw + x0) * 4 + c] + s[(y1 * pw + x1) * 4 + c] + 2) / 4);
+        }
+        img->pix[lv] = d;
+        img->mips = lv + 1;
+    }
+}
+
+/* A tangent-space normal map from the picture's brightness (a height field): lightly blurred, Sobel
+   slopes, wrapped at the edges (textures repeat). x right, y down the image (the texture's v), z out;
+   stored as R = x, G = y, B = z. k scales the slopes. */
+int avp2m_texmod_normalmap(const TexModImage *src, TexModImage *out, float k)
+{
+    uint32_t w = src->w, h = src->h, x, y;
+    float *hgt, *blur;
+    const uint8_t *p = src->pix[0];
+    memset(out, 0, sizeof *out);
+    if (!p || w < 2 || h < 2) return 0;
+    hgt = (float *)malloc((size_t)w * h * sizeof(float));
+    blur = (float *)malloc((size_t)w * h * sizeof(float));
+    out->pix[0] = (uint8_t *)malloc((size_t)w * h * 4);
+    if (!hgt || !blur || !out->pix[0]) { free(hgt); free(blur); free(out->pix[0]); out->pix[0] = NULL; return 0; }
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+        const uint8_t *q = p + ((size_t)y * w + x) * 4;
+        hgt[y * w + x] = (q[2] * 0.299f + q[1] * 0.587f + q[0] * 0.114f) / 255.0f;
+    }
+#define H(a, xx, yy) a[((yy + h) % h) * w + ((xx + w) % w)]
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+        int xi = (int)x, yi = (int)y;
+        blur[y * w + x] = (H(hgt, xi - 1, yi) + H(hgt, xi + 1, yi) + H(hgt, xi, yi - 1) + H(hgt, xi, yi + 1) + 4 * hgt[y * w + x]) / 8;
+    }
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+        int xi = (int)x, yi = (int)y;
+        float dx = (H(blur, xi + 1, yi - 1) + 2 * H(blur, xi + 1, yi) + H(blur, xi + 1, yi + 1))
+                 - (H(blur, xi - 1, yi - 1) + 2 * H(blur, xi - 1, yi) + H(blur, xi - 1, yi + 1));
+        float dy = (H(blur, xi - 1, yi + 1) + 2 * H(blur, xi, yi + 1) + H(blur, xi + 1, yi + 1))
+                 - (H(blur, xi - 1, yi - 1) + 2 * H(blur, xi, yi - 1) + H(blur, xi + 1, yi - 1));
+        float nx = -dx * k, ny = -dy * k, nz = 1, l = 1.0f / sqrtf(nx * nx + ny * ny + nz * nz);
+        uint8_t *o = out->pix[0] + ((size_t)y * w + x) * 4;
+        o[2] = (uint8_t)(nx * l * 127.5f + 127.5f);
+        o[1] = (uint8_t)(ny * l * 127.5f + 127.5f);
+        o[0] = (uint8_t)(nz * l * 127.5f + 127.5f);
+        o[3] = 255;
+    }
+#undef H
+    free(hgt);
+    free(blur);
+    out->w = w;
+    out->h = h;
+    build_mips(out);
+    return 1;
+}
+
 int avp2m_texmod_load(const char *name, TexModImage *out)
 {
     char path[MAX_PATH * 2];
@@ -67,7 +143,6 @@ int avp2m_texmod_load(const char *name, TexModImage *out)
     IWICBitmapFrameDecode *frame = NULL;
     IWICFormatConverter *conv = NULL;
     UINT w = 0, h = 0;
-    uint32_t lv;
     int ok = 0;
 
     memset(out, 0, sizeof *out);
@@ -93,30 +168,7 @@ int avp2m_texmod_load(const char *name, TexModImage *out)
     out->w = w;
     out->h = h;
     out->mips = 1;
-    /* the rest of the mip chain, box filtered */
-    for (lv = 1; lv < TEXMOD_MAX_MIPS; lv++) {
-        uint32_t pw = w >> (lv - 1), ph = h >> (lv - 1), cw, ch, x, y;
-        const uint8_t *s;
-        uint8_t *d;
-        if (!pw) pw = 1;
-        if (!ph) ph = 1;
-        if (pw == 1 && ph == 1) break;
-        cw = pw > 1 ? pw / 2 : 1;
-        ch = ph > 1 ? ph / 2 : 1;
-        s = out->pix[lv - 1];
-        d = (uint8_t *)malloc((size_t)cw * ch * 4);
-        if (!d) break;
-        for (y = 0; y < ch; y++) for (x = 0; x < cw; x++) {
-            uint32_t x0 = x * 2 < pw ? x * 2 : pw - 1, x1 = x * 2 + 1 < pw ? x * 2 + 1 : pw - 1;
-            uint32_t y0 = y * 2 < ph ? y * 2 : ph - 1, y1 = y * 2 + 1 < ph ? y * 2 + 1 : ph - 1;
-            int c;
-            for (c = 0; c < 4; c++)
-                d[(y * cw + x) * 4 + c] = (uint8_t)((s[(y0 * pw + x0) * 4 + c] + s[(y0 * pw + x1) * 4 + c] +
-                                                     s[(y1 * pw + x0) * 4 + c] + s[(y1 * pw + x1) * 4 + c] + 2) / 4);
-        }
-        out->pix[lv] = d;
-        out->mips = lv + 1;
-    }
+    build_mips(out);
     ok = 1;
 done:
     if (conv) IWICFormatConverter_Release(conv);

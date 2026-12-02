@@ -159,6 +159,9 @@ static ID3D11BlendState   *g_blend[OPT2D_BLEND_COUNT];
 static ID3D11RasterizerState *g_rast, *g_rast_cull[2];   /* [0] culls counter-clockwise (stock D3DCULL_CCW), [1] culls clockwise */
 static ID3D11Texture2D *g_white_tex;
 static ID3D11ShaderResourceView *g_white_srv;
+static ID3D11Texture2D *g_flatn_tex;          /* 1x1 straight-out normal (128,128,255) */
+static ID3D11ShaderResourceView *g_flatn_srv;
+static int g_normals = 100;                     /* cvar avp2m_normals: normal map strength in percent, 0 off */
 
 static UINT g_vb_pos;                          /* in vertices */
 
@@ -172,6 +175,8 @@ typedef struct WVertex { float x, y, z, u, v, lu, lv; uint32_t rgba; } WVertex;
 typedef struct RTexture {
     ID3D11Texture2D *tex;
     ID3D11ShaderResourceView *srv;
+    ID3D11Texture2D *ntex;           /* normal map (texture mods), or NULL: the flat one is bound */
+    ID3D11ShaderResourceView *nsrv;
     uint32_t w, h;                   /* uploaded size (top mip the engine gave us) */
     uint32_t bw, bh;                 /* DTX base size; larger when detail settings drop top mips */
     void *shared;                    /* engine SharedTexture */
@@ -418,7 +423,7 @@ static int cvar_int(const char *name, int def)
 /* ------------------------------------------------------------------ */
 static const char k_hlsl3d[] =
     "cbuffer C : register(b0) { float4x4 vp; float4 lmscale; };\n"
-    "Texture2D t : register(t0); Texture2D lm : register(t1);\n"
+    "Texture2D t : register(t0); Texture2D lm : register(t1); Texture2D nm : register(t2);\n"
     "SamplerState s : register(s0); SamplerState sl : register(s1);\n"
     "struct VI { float3 p : POSITION; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; };\n"
     "struct VO { float4 p : SV_Position; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 wp : TEXCOORD2; };\n"
@@ -446,8 +451,23 @@ static const char k_hlsl3d[] =
     "               : length(cam - hit) * (vfval(cam.y) + vfa.w) * den + length(hit - wp) * vfa.w * 2 * den; }\n"
     "  f = clamp(f, 0, fogp.w); return (255 - f) / 255; }\n"
     "float3 fogit(float3 o, float3 wp) { return fogc.w < 0.5 ? o : lerp(fogc.rgb, o, fogf(wp)); }\n"
-    "float3 dyn(float3 wp) { float3 l = 0; int n = (int)dlc.x; if (n <= 0) return l;\n"
-    "  float3 nn = normalize(cross(ddx(wp), ddy(wp)));\n"
+    /* normal maps (avp2m_normals, strength in lmscale.w): the tangent frame from screen-space derivatives
+       (no tangents in the vertex data), the map's xy scaled by the strength */
+    "float3 gN(float3 wp) { return normalize(cross(ddx(wp), ddy(wp))); }\n"
+    "float3 bumpN(float3 N, float3 wp, float2 uv) { if (lmscale.w <= 0) return N;\n"
+    "  float3 m = nm.Sample(s, uv).xyz * 2 - 1; m.xy *= lmscale.w;\n"
+    "  float3 dp1 = ddx(wp), dp2 = ddy(wp); float2 du1 = ddx(uv), du2 = ddy(uv);\n"
+    "  float3 a = cross(dp2, N), b = cross(N, dp1); float3 T = a * du1.x + b * du2.x; float3 B = a * du1.y + b * du2.y;\n"
+    "  float im = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-20));\n"
+    "  return normalize(T * im * m.x + B * im * m.y + N * max(m.z, 0.05)); }\n"
+    /* baked light has no direction: take it from where the lightmap (or vertex light) gets brighter
+       across the surface, and shade the bumped normal against that, relative to the flat surface */
+    "float bumpf(float3 N, float3 Nb, float3 wp, float lum) { if (lmscale.w <= 0) return 1;\n"
+    "  float3 dp1 = ddx(wp), dp2 = ddy(wp); float3 a = cross(dp2, N), b = cross(N, dp1);\n"
+    "  float det = dot(dp1, a); float3 g = abs(det) > 1e-12 ? (a * ddx(lum) + b * ddy(lum)) / det : float3(0, 0, 0);\n"
+    "  float gl = length(g); float3 L = normalize(N + (gl > 1e-7 ? g / gl * saturate(gl * 64) : float3(0, 0, 0)));\n"
+    "  return clamp(saturate(dot(Nb, L)) / max(dot(N, L), 0.25), 0, 2); }\n"
+    "float3 dyn(float3 wp, float3 nn) { float3 l = 0; int n = (int)dlc.x; if (n <= 0) return l;\n"
     "  for (int k = 0; k < n; k++) { float3 d = dlp[k].xyz - wp; float dist = length(d) + 1e-4;\n"
     "    float att = saturate(1 - dist / dlp[k].w); float ndl = saturate(dot(nn, d / dist));\n"
     "    l += dlcol[k].rgb * att * ndl; }\n"
@@ -457,16 +477,19 @@ static const char k_hlsl3d[] =
     "    float att = saturate((1 - dot(d, d) / (dlp[k].w * dlp[k].w)) * dlc.w);\n"
     "    l += (2 * dlcol[k].rgb - 1) * att; }\n"
     "  return l * dlc.y; }\n"
-    "float3 wlight(VO i) { if (wcol.w > 0.5) return 1; if (dlc.z > 0) { float3 D = dyns(i.wp);\n"
-    "    return (i.c.a > 0.5 ? saturate(lm.Sample(sl, i.luv).rgb * i.c.a + D) * lmscale.x : saturate(i.c.rgb + D * dlc.z)) * wcol.rgb; }\n"
-    "  return ((i.c.a > 0.5 ? lm.Sample(sl, i.luv).rgb * lmscale.x * i.c.a : i.c.rgb) + dyn(i.wp)) * wcol.rgb; }\n"
+    "float3 wlight(VO i, float3 N, float3 Nb) { if (wcol.w > 0.5) return 1;\n"
+    "  float3 base = i.c.a > 0.5 ? lm.Sample(sl, i.luv).rgb * i.c.a : i.c.rgb;\n"
+    "  float bf = bumpf(N, Nb, i.wp, dot(base, 0.333));\n"
+    "  if (dlc.z > 0) { float3 D = dyns(i.wp);\n"
+    "    return (i.c.a > 0.5 ? saturate(base * bf + D) * lmscale.x : saturate(base * bf + D * dlc.z)) * wcol.rgb; }\n"
+    "  return ((i.c.a > 0.5 ? base * lmscale.x : base) * bf + dyn(i.wp, Nb)) * wcol.rgb; }\n"
     "VO vs(VI i) { VO o; float4 p = float4(i.p, 1);\n"
     "  float3 wp = float3(dot(w0, p), dot(w1, p), dot(w2, p));\n"
     "  o.p = mul(float4(wp, 1), vp); o.uv = i.uv; o.luv = i.luv; o.c = i.c; o.wp = wp; return o; }\n"
     "float4 shade(VO i, float4 c) {\n"
     "  float3 lmc = lm.Sample(sl, i.luv).rgb * lmscale.x * i.c.a;\n"
-    "  float3 l = wlight(i);\n"
-    "  if (sunc.w > 0.5 && i.c.a < 0.5) l += sunc.rgb * saturate(dot(normalize(cross(ddx(i.wp), ddy(i.wp))), sund.xyz));\n"
+    "  float3 N = gN(i.wp), Nb = bumpN(N, i.wp, i.uv); float3 l = wlight(i, N, Nb);\n"
+    "  if (sunc.w > 0.5 && i.c.a < 0.5) l += sunc.rgb * saturate(dot(Nb, sund.xyz));\n"
     "  if (lmscale.y > 3.5) return float4(lerp(dot(c.rgb, 0.33).xxx, i.c.a > 0.5 ? float3(1,0.2,0.2) : float3(0.2,1,0.2), 0.5), 1);\n"
     "  if (lmscale.y > 2.5) return float4(lmc, 1);\n"
     "  if (lmscale.y > 1.5) return float4(i.c.rgb, 1);\n"
@@ -475,7 +498,7 @@ static const char k_hlsl3d[] =
     "float4 ps(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.5); return shade(i, c); }\n"
     "float4 ps_nc(VO i) : SV_Target { return shade(i, t.Sample(s, i.uv)); }\n"
     "float4 ps_fb(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); float4 o = shade(i, c);\n"
-    "  float3 l = wlight(i); if (sunc.w > 0.5 && i.c.a < 0.5) l += sunc.rgb * saturate(dot(normalize(cross(ddx(i.wp), ddy(i.wp))), sund.xyz));\n"
+    "  float3 N = gN(i.wp), Nb = bumpN(N, i.wp, i.uv); float3 l = wlight(i, N, Nb); if (sunc.w > 0.5 && i.c.a < 0.5) l += sunc.rgb * saturate(dot(Nb, sund.xyz));\n"
     "  float3 b = c.rgb * l; b = lmscale.z > 0.5 ? b : saturate(b);\n"
     "  return lmscale.y > 0.5 ? o : float4(post(fogit(lerp(b, c.rgb, c.a), i.wp)), 1); }\n"
     "float4 ps_ms(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(i.c.a > 125.5 / 255.0 ? 1.0 : c.a - i.c.a * (255.0 / 125.0) - 0.002); return shade(i, c); }\n"
@@ -484,8 +507,8 @@ static const char k_hlsl3d[] =
     "  return float4(lmscale.z > 0.5 ? max(o.rgb + e - 0.5, 0) : saturate(o.rgb + e - 0.5), 1); }\n"
     "float4 ps_wt(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); if (wf.x < 0.5) c.a = 1; clip(c.a - 0.004);\n"
     "  float3 lmc = lm.Sample(sl, i.luv).rgb * lmscale.x * i.c.a;\n"
-    "  float3 l = wlight(i);\n"
-    "  if (sunc.w > 0.5 && i.c.a < 0.5) l += sunc.rgb * saturate(dot(normalize(cross(ddx(i.wp), ddy(i.wp))), sund.xyz));\n"
+    "  float3 N = gN(i.wp), Nb = bumpN(N, i.wp, i.uv); float3 l = wlight(i, N, Nb);\n"
+    "  if (sunc.w > 0.5 && i.c.a < 0.5) l += sunc.rgb * saturate(dot(Nb, sund.xyz));\n"
     "  float3 o = c.rgb * l * wt.rgb; o = lmscale.z > 0.5 ? o : saturate(o);\n"
     "  return wf.y > 0.5 ? float4(o * c.a * wt.a * fogf(i.wp) * lsc.rgb, 1) : float4(post(fogit(o, i.wp)), c.a * wt.a); }\n"
     "float4 ps_spr(VO i) : SV_Target { float4 o = t.Sample(s, i.uv) * i.c;\n"
@@ -493,7 +516,8 @@ static const char k_hlsl3d[] =
     "    o.rgb = lerp(fc, o.rgb, fogf(i.wp)); }\n"
     "  if (wf.w > 0.5) o.rgb = wf.z > 1.5 ? o.rgb : (wf.z > 0.5 ? o.rgb * lsc.rgb : post(o.rgb));\n"
     "  return o; }\n"
-    "float4 ps_mdl(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); float3 o = c.rgb * i.c.rgb;\n"
+    "float4 ps_mdl(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); float3 N = gN(i.wp);\n"
+    "  float3 o = c.rgb * i.c.rgb * bumpf(N, bumpN(N, i.wp, i.uv), i.wp, dot(i.c.rgb, 0.333));\n"
     "  return float4(post(fogit(lmscale.z > 0.5 ? o : saturate(o), i.wp)), c.a * i.c.a); }\n";
 
 static const char k_hlsl[] =
@@ -785,6 +809,12 @@ static int create_objects(void)
     init.SysMemSlicePitch = 4;
     if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, &init, &g_white_tex))) return 0;
     ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)g_white_tex, NULL, &g_white_srv);
+    {
+        static const uint32_t flatn = 0xFF8080FFu;   /* BGRA bytes FF 80 80 FF: B (z) 255, G (y) 128, R (x) 128 */
+        init.pSysMem = &flatn;
+        if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &td, &init, &g_flatn_tex)))
+            ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)g_flatn_tex, NULL, &g_flatn_srv);
+    }
     return 1;
 }
 
@@ -922,6 +952,8 @@ static void release_device(void)
     release_surface_textures();
     if (g_ctx) ID3D11DeviceContext_ClearState(g_ctx);
     SAFE_RELEASE(g_white_srv, ID3D11ShaderResourceView);
+    SAFE_RELEASE(g_flatn_srv, ID3D11ShaderResourceView);
+    SAFE_RELEASE(g_flatn_tex, ID3D11Texture2D);
     SAFE_RELEASE(g_white_tex, ID3D11Texture2D);
     for (i = 0; i < OPT2D_BLEND_COUNT; i++) SAFE_RELEASE(g_blend[i], ID3D11BlendState);
     SAFE_RELEASE(g_blend_invert, ID3D11BlendState);
@@ -1282,6 +1314,48 @@ static const char *tex_filename(const RTexture *t);
 /* A PNG under mods\textures\ with the texture's archive path replaces its picture (texmods.c). The game's
    texture keeps deciding sizes, alpha settings and flags; only the image the GPU samples changes.
    avp2m_texmods 0 turns it off (read when a texture is made: change it, then load a level). */
+/* The texture's normal map: a mod's own <name>_n.png when there is one, else made from the replacement
+   picture's brightness. Slopes are scaled by how much larger the picture is than the game's texture, so a
+   4x upscale gets the same relief as the original would. */
+static void make_normal_map(RTexture *rt, const char *nm, const TexModImage *pic)
+{
+    static uint32_t nlog;
+    TexModImage n;
+    char nname[300];
+    const char *dot = strrchr(nm, '.');
+    int own;
+    D3D11_TEXTURE2D_DESC desc;
+    D3D11_SUBRESOURCE_DATA init[TEXMOD_MAX_MIPS];
+    uint32_t i;
+    _snprintf(nname, sizeof nname, "%.*s_n.dtx", dot ? (int)(dot - nm) : (int)strlen(nm), nm);
+    nname[sizeof nname - 1] = 0;
+    own = avp2m_texmod_load(nname, &n);
+    if (!own && !avp2m_texmod_normalmap(pic, &n, 2.0f * (float)pic->w / (float)(rt->w ? rt->w : pic->w))) return;
+    memset(&desc, 0, sizeof desc);
+    desc.Width = n.w;
+    desc.Height = n.h;
+    desc.MipLevels = n.mips;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    for (i = 0; i < n.mips; i++) {
+        uint32_t mw = n.w >> i;
+        init[i].pSysMem = n.pix[i];
+        init[i].SysMemPitch = (mw ? mw : 1) * 4;
+        init[i].SysMemSlicePitch = 0;
+    }
+    if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &desc, init, &rt->ntex)) &&
+        FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)rt->ntex, NULL, &rt->nsrv))) {
+        ID3D11Texture2D_Release(rt->ntex);
+        rt->ntex = NULL;
+    }
+    if (nlog++ < 3) rlog("normal maps: %s %s (%lux%lu)", nm, own ? "from the mod's _n.png" : "made from its picture",
+                         (unsigned long)n.w, (unsigned long)n.h);
+    avp2m_texmod_free(&n);
+}
+
 static void replace_from_mods(RTexture *rt)
 {
     static uint32_t nrep, nlog;
@@ -1318,6 +1392,7 @@ static void replace_from_mods(RTexture *rt)
         rt->tex = tex;
         rt->srv = srv;
         nrep++;
+        make_normal_map(rt, nm, &img);
         if (nlog < 5 || (nrep % 100) == 0) {
             rlog("texture mods: %s replaced by a %lux%lu PNG (%lu so far, from %s)", nm, (unsigned long)img.w,
                  (unsigned long)img.h, (unsigned long)nrep, avp2m_texmods_root());
@@ -1595,6 +1670,8 @@ static void release_texture(RTexture *rt)
                 *(void **)((uint8_t *)rt->shared + 0x0C) = NULL;
             if (rt->srv) ID3D11ShaderResourceView_Release(rt->srv);
             if (rt->tex) ID3D11Texture2D_Release(rt->tex);
+            if (rt->nsrv) ID3D11ShaderResourceView_Release(rt->nsrv);
+            if (rt->ntex) ID3D11Texture2D_Release(rt->ntex);
             free(rt);
             return;
         }
@@ -3840,10 +3917,11 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
     }
     int envon = 0, rcull = 0;
     for (i = 0; i < nd; i++) {
-        ID3D11ShaderResourceView *srv[2];
+        ID3D11ShaderResourceView *srv[3];
         if (list[i].blend) { ntrans++; continue; }
         srv[0] = list[i].tex ? list[i].tex->srv : g_white_srv;
         srv[1] = list[i].env ? list[i].env->srv : g_white_srv;
+        srv[2] = list[i].tex && list[i].tex->nsrv ? list[i].tex->nsrv : g_flatn_srv;
         if (list[i].cull != rcull) {
             rcull = list[i].cull;
             ID3D11DeviceContext_RSSetState(g_ctx, rcull && g_rast_cull[rcull - 1] ? g_rast_cull[rcull - 1] : g_rast);
@@ -3852,7 +3930,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             envon = list[i].env != NULL;
             ID3D11DeviceContext_PSSetShader(g_ctx, envon ? g_ps_mse : (g_ps_ms ? g_ps_ms : g_ps3d), NULL, 0);
         }
-        ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 2, srv);
+        ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 3, srv);
         ID3D11DeviceContext_Draw(g_ctx, list[i].count, list[i].first);
     }
     ID3D11DeviceContext_PSSetShader(g_ctx, g_ps3d, NULL, 0);
@@ -3863,7 +3941,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_mdl, NULL, 0);
         ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_test, 0);
         for (i = 0; i < nd; i++) {
-            ID3D11ShaderResourceView *srv[2];
+            ID3D11ShaderResourceView *srv[3];
             if (!list[i].blend) continue;
             if (list[i].blend != cur) {
                 cur = list[i].blend;
@@ -3871,7 +3949,8 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             }
             srv[0] = list[i].tex ? list[i].tex->srv : g_white_srv;
             srv[1] = g_white_srv;
-            ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 2, srv);
+            srv[2] = list[i].tex && list[i].tex->nsrv ? list[i].tex->nsrv : g_flatn_srv;
+            ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 3, srv);
             ID3D11DeviceContext_Draw(g_ctx, list[i].count, list[i].first);
         }
         ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_on, 0);
@@ -4615,7 +4694,7 @@ static void write_camera(const float *pos, const float *rot, float xfov, float y
         float *o = (float *)map.pData;
         int i, j;
         for (i = 0; i < 4; i++) for (j = 0; j < 4; j++) o[i * 4 + j] = m[j * 4 + i];
-        o[16] = g_lmscale * g_lm_sat; o[17] = (float)g_lmdebug; o[18] = hdr_on ? 1.0f : 0.0f; o[19] = 0;
+        o[16] = g_lmscale * g_lm_sat; o[17] = (float)g_lmdebug; o[18] = hdr_on ? 1.0f : 0.0f; o[19] = (float)g_normals / 100.0f;
         ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cb3d, 0);
     }
 }
@@ -5032,6 +5111,9 @@ static void render_world(const uint8_t *sd)
         DWORD now = GetTickCount();
         if (now - last > 500) {
             float sc = (float)cvar_int("avp2m_lmscale", 100) / 100.0f;
+            g_normals = cvar_int("avp2m_normals", 100);
+            if (g_normals < 0) g_normals = 0;
+            if (g_normals > 400) g_normals = 400;
             g_lmscale = (sc > 0.05f && sc < 8.0f) ? sc : 1.0f;
             {
                 const char *sat = cvar_string("Saturate");
@@ -5284,7 +5366,7 @@ static void render_world(const uint8_t *sd)
                 }
             }
             for (bi = 0; bi < rc->nbatches; bi++) {
-                ID3D11ShaderResourceView *srv[2];
+                ID3D11ShaderResourceView *srv[3];
                 int bb = rc->batches[bi].bsp, lp = rc->batches[bi].lmpage, want;
                 const RTexture *bt;
                 if (bb < 0 || (uint32_t)bb >= rc->nbsps || rc->sky[bb] != so + 1 || rc->batches[bi].portal) continue;
@@ -5303,7 +5385,8 @@ static void render_world(const uint8_t *sd)
                 cur_xf = rc->bsp_xf[bb];
                 srv[0] = bt ? bt->srv : g_white_srv;
                 srv[1] = (lp >= 0 && lp < rc->nlmpages && rc->lmpages[lp].srv) ? rc->lmpages[lp].srv : g_white_srv;
-                ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 2, srv);
+                srv[2] = bt && bt->nsrv ? bt->nsrv : g_flatn_srv;
+                ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 3, srv);
                 ID3D11DeviceContext_Draw(g_ctx, rc->batches[bi].count, rc->batches[bi].first);
             }
         }
@@ -5357,7 +5440,7 @@ static void render_world(const uint8_t *sd)
             ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_test, 0);
         }
         for (bi = 0; bi < rc->nbatches; bi++) {
-            ID3D11ShaderResourceView *srv[2];
+            ID3D11ShaderResourceView *srv[3];
             int lp = rc->batches[bi].lmpage;
             if (rc->batches[bi].trans != tpass || rc->batches[bi].portal) continue;
             int bb = rc->batches[bi].bsp;
@@ -5413,7 +5496,8 @@ static void render_world(const uint8_t *sd)
                 rc->batches[bi].tex = get_texture(rc->batches[bi].shared);
             srv[0] = rc->batches[bi].tex ? rc->batches[bi].tex->srv : g_white_srv;
             srv[1] = (lp >= 0 && lp < rc->nlmpages && rc->lmpages[lp].srv) ? rc->lmpages[lp].srv : g_white_srv;
-            ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 2, srv);
+            srv[2] = rc->batches[bi].tex && rc->batches[bi].tex->nsrv ? rc->batches[bi].tex->nsrv : g_flatn_srv;
+            ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 3, srv);
             if (tpass == 0) {
                 /* 0: alpha cut at 0.5 (ps), 1: solid (ps_nc), 2: solid with fullbright texels (ps_fb).
                    avp2m_worldatest 1 (stock, avp2src d3d_FlushObjectQueues): only world models of visible chromakey
