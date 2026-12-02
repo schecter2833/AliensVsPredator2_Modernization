@@ -136,7 +136,7 @@ int avp2m_texmod_normalmap(const TexModImage *src, TexModImage *out, float k)
     return 1;
 }
 
-/* A .dds written by avp2m_textures pack (or any tool): BC1 (DXT1), BC3 (DXT5), BC5 (ATI2/BC5U) with mips. */
+/* A .dds written by avp2m_textures pack (or any tool): BC1 (DXT1), BC3 (DXT5), BC4 (ATI1/BC4U), BC5 (ATI2/BC5U) with mips. */
 static int load_dds(const char *path, TexModImage *out)
 {
     HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
@@ -160,6 +160,7 @@ static int load_dds(const char *path, TexModImage *out)
     case 0x31545844: out->dxgi = 71; bs = 8; break;      /* DXT1 -> BC1_UNORM */
     case 0x35545844: out->dxgi = 77; bs = 16; break;     /* DXT5 -> BC3_UNORM */
     case 0x32495441: case 0x55354342: out->dxgi = 83; bs = 16; break;   /* ATI2 / BC5U -> BC5_UNORM */
+    case 0x31495441: case 0x55344342: out->dxgi = 80; bs = 8; break;    /* ATI1 / BC4U -> BC4_UNORM (height maps) */
     default: goto bad;
     }
     if (mips > TEXMOD_MAX_MIPS) mips = TEXMOD_MAX_MIPS;

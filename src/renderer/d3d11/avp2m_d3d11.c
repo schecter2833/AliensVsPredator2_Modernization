@@ -178,6 +178,8 @@ typedef struct RTexture {
     ID3D11ShaderResourceView *srv;
     ID3D11Texture2D *ntex;           /* normal map (texture mods), or NULL: the flat one is bound */
     ID3D11ShaderResourceView *nsrv;
+    ID3D11Texture2D *htex;           /* height map for displacement (a pack's <name>_h.dds), or NULL */
+    ID3D11ShaderResourceView *hsrv;
     float gloss, gpow, gmode;        /* sheen of this skin by its name: mode 1 wet (aliens), 2 metal and skin (predators) */
     float relief;                    /* normal-map strength for this skin (0: the default 1) */
     uint32_t w, h;                   /* uploaded size (top mip the engine gave us) */
@@ -446,7 +448,7 @@ static const char k_hlsl_pn[] =
     "cbuffer W : register(b1) { float4 w0, w1, w2, wt, wf; };\n"
     "cbuffer PN : register(b4) { float4 pnp; float4 pcam; };\n"   /* x strength, y max factor, z density, w displacement; pcam camera */
     "cbuffer ML : register(b3) { float4 mld; float4 msp; float4 mcam; float4 mcr; float4 mcu; };\n"
-    "Texture2D t : register(t0); SamplerState s : register(s0);\n"
+    "Texture2D t : register(t0); Texture2D ht : register(t1); SamplerState s : register(s0);\n"
     /* displacement (avp2m_displace): height guessed from the skin itself, its brightness against the area around
        it (a fine mip against a coarser one), so no height maps are needed; bright stands out, dark sinks */
     "float lum4(float2 uv, float l, float2 e) { return dot(t.SampleLevel(s, uv + float2(e.x, e.y), l).rgb + t.SampleLevel(s, uv + float2(-e.x, e.y), l).rgb\n"
@@ -460,11 +462,13 @@ static const char k_hlsl_pn[] =
     /* world units at full height, by kind (msp.z): aliens most, predaliens, then predators and marines; eggs etc. by relief */
     "float damp() { float g = msp.z; return pnp.w * (g > 2.5 ? 2.5 : g > 1.5 ? 0.6 : g > 0.5 ? 3.0 : 0) * (mcam.w > 0 ? mcam.w : 1); }\n"
     "struct VI { float3 p : POSITION; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 n : NORMAL; };\n"
-    "struct CP { float3 wp : WPOS; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 n : NORMAL; };\n"
+    "struct CP { float3 wp : WPOS; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 n : NORMAL; float2 dc : DISP; };\n"
     "struct VO { float4 p : SV_Position; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 wp : TEXCOORD2; };\n"
     "CP vs_pn(VI i) { CP o; float4 p = float4(i.p, 1);\n"
     "  o.wp = float3(dot(w0, p), dot(w1, p), dot(w2, p));\n"
     "  float3 n = float3(dot(w0.xyz, i.n), dot(w1.xyz, i.n), dot(w2.xyz, i.n)); o.n = dot(n, n) > 1e-12 ? normalize(n) : float3(0, 0, 0);\n"
+    /* the normal's length carries the seam flag and the displacement cap (weld_model): x 1 off a seam, y cap */
+    "  float ln = length(i.n); o.dc = ln >= 999 ? float2(0, ln - 1000) : float2(1, max(ln - 1, 0));\n"
     "  o.uv = i.uv; o.luv = i.luv; o.c = i.c; return o; }\n"
     "struct PC { float e[3] : SV_TessFactor; float ins : SV_InsideTessFactor;\n"
     "  float3 b210 : B210; float3 b120 : B120; float3 b021 : B021; float3 b012 : B012; float3 b102 : B102; float3 b201 : B201; float3 b111 : B111; };\n"
@@ -496,11 +500,17 @@ static const char k_hlsl_pn[] =
     "  o.wp = p; o.p = mul(float4(p, 1), vp);\n"
     "  o.uv = cp[0].uv * w + cp[1].uv * u + cp[2].uv * v; o.luv = cp[0].luv * w + cp[1].luv * u + cp[2].luv * v;\n"
     "  o.c = cp[0].c * w + cp[1].c * u + cp[2].c * v;\n"
-    /* pushed along the smooth normal, none at the original triangle's edges (neighbours sample other texels at
-       seams; fading to the edge keeps the surface closed) and at most a sixth of the triangle's size (teeth) */
-    "  float A = damp(); if (A > 0) { float3 n = cp[0].n * w + cp[1].n * u + cp[2].n * v;\n"
-    "    float ln = dot(n, n); float sz = (length(cp[1].wp - cp[0].wp) + length(cp[2].wp - cp[1].wp) + length(cp[0].wp - cp[2].wp)) / 3;\n"
-    "    if (ln > 1e-8) { p += n * rsqrt(ln) * dheight(o.uv) * min(A, sz / 6) * smoothstep(0, 0.2, min(w, min(u, v)));\n"
+    /* pushed along the smooth normal by the skin's height map (or the guess without one), up to each
+       vertex's cap; an edge with a seam at either end stays put (the sides would push apart), any other
+       edge moves the same from both triangles */
+    "  float A = damp(); if (A > 0) { float3 n = cp[0].n * w + cp[1].n * u + cp[2].n * v; float ln = dot(n, n);\n"
+    "    float cap = cp[0].dc.y * w + cp[1].dc.y * u + cp[2].dc.y * v;\n"
+    "    float f = (1 - (1 - cp[1].dc.x * cp[2].dc.x) * (1 - smoothstep(0, 0.15, w)))\n"
+    "            * (1 - (1 - cp[2].dc.x * cp[0].dc.x) * (1 - smoothstep(0, 0.15, u)))\n"
+    "            * (1 - (1 - cp[0].dc.x * cp[1].dc.x) * (1 - smoothstep(0, 0.15, v)));\n"
+    "    float hgt; if (mcr.w > 0.5) { uint hw, hh, hn; ht.GetDimensions(0, hw, hh, hn);\n"
+    "      hgt = ht.SampleLevel(s, o.uv, max(log2(max(hw, hh) / 256.0), 0)).r * 2 - 1; } else hgt = dheight(o.uv);\n"
+    "    if (ln > 1e-8) { p += n * rsqrt(ln) * hgt * min(A, cap) * f;\n"
     "      o.wp = p; o.p = mul(float4(p, 1), vp); } }\n"
     "  return o; }\n";
 
@@ -1547,6 +1557,34 @@ static void make_normal_map(RTexture *rt, const char *nm, const TexModImage *pic
     avp2m_texmod_free(&n);
 }
 
+/* The texture's height map for displacement: the pack's <name>_h.dds (character skins), else none and the
+   domain shader guesses from the picture. */
+static void load_height_map(RTexture *rt, const char *nm)
+{
+    static uint32_t hlog;
+    TexModImage hm;
+    char hname[300];
+    const char *dot = strrchr(nm, '.');
+    D3D11_TEXTURE2D_DESC desc;
+    D3D11_SUBRESOURCE_DATA init[TEXMOD_MAX_MIPS];
+    uint32_t i;
+    _snprintf(hname, sizeof hname, "%.*s_h.dtx", dot ? (int)(dot - nm) : (int)strlen(nm), nm);
+    hname[sizeof hname - 1] = 0;
+    if (!avp2m_texmod_load(hname, &hm)) return;
+    memset(&desc, 0, sizeof desc);
+    desc.Width = hm.w; desc.Height = hm.h; desc.MipLevels = hm.mips; desc.ArraySize = 1;
+    desc.Format = (DXGI_FORMAT)hm.dxgi; desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_IMMUTABLE; desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    for (i = 0; i < hm.mips; i++) { init[i].pSysMem = hm.pix[i]; init[i].SysMemPitch = hm.pitch[i]; init[i].SysMemSlicePitch = 0; }
+    if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &desc, init, &rt->htex)) &&
+        FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)rt->htex, NULL, &rt->hsrv))) {
+        ID3D11Texture2D_Release(rt->htex);
+        rt->htex = NULL;
+    }
+    if (hlog++ < 3) rlog("height maps: %s (%lux%lu)", hname, (unsigned long)hm.w, (unsigned long)hm.h);
+    avp2m_texmod_free(&hm);
+}
+
 static void replace_from_mods(RTexture *rt)
 {
     static uint32_t nrep, nlog;
@@ -1583,6 +1621,7 @@ static void replace_from_mods(RTexture *rt)
         rt->srv = srv;
         nrep++;
         make_normal_map(rt, nm, &img);
+        load_height_map(rt, nm);
         if (nlog < 5 || (nrep % 100) == 0) {
             rlog("texture mods: %s replaced by a %lux%lu PNG (%lu so far, from %s)", nm, (unsigned long)img.w,
                  (unsigned long)img.h, (unsigned long)nrep, avp2m_texmods_root());
@@ -1888,6 +1927,8 @@ static void release_texture(RTexture *rt)
             if (rt->tex) ID3D11Texture2D_Release(rt->tex);
             if (rt->nsrv) ID3D11ShaderResourceView_Release(rt->nsrv);
             if (rt->ntex) ID3D11Texture2D_Release(rt->ntex);
+            if (rt->hsrv) ID3D11ShaderResourceView_Release(rt->hsrv);
+            if (rt->htex) ID3D11Texture2D_Release(rt->htex);
             free(rt);
             return;
         }
@@ -3417,6 +3458,7 @@ static void set_model_light(const float *ld, const RTexture *tex)
         o[11] = tex && tex->relief > 0 ? tex->relief : 1;
         memcpy(o + 12, g_ml_cr, 16);
         memcpy(o + 16, g_ml_cu, 16);
+        o[15] = tex && tex->hsrv ? 1.0f : 0.0f;   /* mcr.w: the skin has a height map (displacement) */
         ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cbml, 0);
     }
     ID3D11DeviceContext_PSSetConstantBuffers(g_ctx, 3, 1, &g_cbml);
@@ -3651,6 +3693,9 @@ static void weld_normals(const float *pos, float *nrm, uint32_t n)
    patches bent apart (the marines' faces split down the middle). Same position, one normal, across pieces. */
 static uint32_t *g_mw_order, g_mw_last;
 static float *g_mw_pos_src, *g_mw_n_src;   /* this frame's model positions and normals, CPU side */
+static float *g_mw_uv_src;                  /* and texture coordinates */
+static const void **g_mw_tex_src;           /* and the skin each vertex is drawn with */
+static float *g_mw_cap;                     /* per vertex: how far displacement may push it (its triangles' size) */
 static int32_t *g_mw_key;    /* CPU copies: the vertex and normal buffers are write-only (slow to read back) */
 static float *g_mw_n;
 static int mw_cmp(const void *a, const void *b)
@@ -3662,33 +3707,81 @@ static int mw_cmp(const void *a, const void *b)
     return 0;
 }
 /* pos: the model's positions as written (CPU side), nb: the mapped normal buffer, range [first, end) */
+/* Displacement needs two things per vertex that only the whole model knows, sent in the length of its
+   normal (the smoothing normalises it): whether it sits on a seam (another vertex at the same place with
+   other texture coordinates or another skin, so the two sides would push by different heights) and how far
+   it may be pushed (a sixth of the smallest triangle around it, so teeth and claws keep their shape; the same
+   on both sides of every edge, so no cracks). Length 1 + cap, or 1000 + cap on a seam. */
+static void mw_encode(float *nb, uint32_t first, uint32_t n, const uint8_t *seam)
+{
+    uint32_t i;
+    for (i = 0; i < n; i++) {
+        const float *q = g_mw_n_src + (first + i) * 3;
+        float *o = nb + (first + i) * 3;
+        float l = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]);
+        float m = (seam && seam[i] ? 1000.0f : 1.0f) + (g_mw_cap ? g_mw_cap[first + i] : 0);
+        if (l < 1e-6f) { o[0] = o[1] = o[2] = 0; continue; }
+        o[0] = q[0] / l * m; o[1] = q[1] / l * m; o[2] = q[2] / l * m;
+    }
+}
+
+static float mw_dist(const float *a, const float *b)
+{
+    float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
+    return sqrtf(x * x + y * y + z * z);
+}
+
 static void weld_model(const float *pos, float *nb, uint32_t first, uint32_t end)
 {
+    static uint8_t *seam;
     uint32_t n = end - first, i, j, k;
-    if (n < 2) { memcpy(nb + first * 3, g_mw_n_src + first * 3, n * 12); return; }
     if (!g_mw_order) {
         g_mw_order = (uint32_t *)malloc(sizeof(uint32_t) * MAX_MODEL_VERTS);
         g_mw_key = (int32_t *)malloc(sizeof(int32_t) * 3 * MAX_MODEL_VERTS);
         g_mw_n = (float *)malloc(sizeof(float) * 3 * MAX_MODEL_VERTS);
+        seam = (uint8_t *)malloc(MAX_MODEL_VERTS);
     }
-    if (!g_mw_order || !g_mw_key || !g_mw_n) { memcpy(nb + first * 3, g_mw_n_src + first * 3, n * 12); return; }
+    /* each vertex's cap from its own triangle (vertices come three to a triangle) */
+    if (g_mw_cap) for (i = 0; i + 2 < n; i += 3) {
+        const float *a = pos + (first + i) * 3, *b = a + 3, *c = a + 6;
+        float m = mw_dist(a, b), t = mw_dist(b, c), u = mw_dist(c, a);
+        if (t < m) m = t;
+        if (u < m) m = u;
+        g_mw_cap[first + i] = g_mw_cap[first + i + 1] = g_mw_cap[first + i + 2] = m / 6.0f;
+    }
+    if (n < 2 || !g_mw_order || !g_mw_key || !g_mw_n || !seam) {
+        mw_encode(nb, first, n, NULL);
+        return;
+    }
     for (i = 0; i < n; i++) {
         g_mw_order[i] = i;
         for (k = 0; k < 3; k++) g_mw_key[i * 3 + k] = (int32_t)floorf(pos[(first + i) * 3 + k] * 8.0f + 0.5f);
     }
     memcpy(g_mw_n, g_mw_n_src + first * 3, n * 12);
+    memset(seam, 0, n);
     qsort(g_mw_order, n, sizeof(uint32_t), mw_cmp);
     for (i = 0; i < n; i = j) {
-        float sum[3] = { 0, 0, 0 }, l;
+        float sum[3] = { 0, 0, 0 }, l, cap = 1e30f;
+        int sm = 0;
+        uint32_t f0 = first + g_mw_order[i];
         for (j = i; j < n && !mw_cmp(&g_mw_order[i], &g_mw_order[j]); j++) {
             /* each distinct normal once (a vertex repeats once per triangle that uses it) */
             const float *q = g_mw_n + g_mw_order[j] * 3;
+            uint32_t fj = first + g_mw_order[j];
             int dup = 0;
             for (k = i; k < j && !dup; k++) {
                 const float *r2 = g_mw_n + g_mw_order[k] * 3;
                 dup = fabsf(r2[0] - q[0]) < 1e-4f && fabsf(r2[1] - q[1]) < 1e-4f && fabsf(r2[2] - q[2]) < 1e-4f;
             }
             if (!dup) { sum[0] += q[0]; sum[1] += q[1]; sum[2] += q[2]; }
+            if (g_mw_uv_src && g_mw_tex_src &&
+                (g_mw_tex_src[fj] != g_mw_tex_src[f0] || fabsf(g_mw_uv_src[fj * 2] - g_mw_uv_src[f0 * 2]) > 1e-4f ||
+                 fabsf(g_mw_uv_src[fj * 2 + 1] - g_mw_uv_src[f0 * 2 + 1]) > 1e-4f)) sm = 1;
+            if (g_mw_cap && g_mw_cap[fj] < cap) cap = g_mw_cap[fj];
+        }
+        for (k = i; k < j; k++) {
+            seam[g_mw_order[k]] = (uint8_t)sm;
+            if (g_mw_cap) g_mw_cap[first + g_mw_order[k]] = cap;
         }
         if (j - i < 2) continue;
         l = sqrtf(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
@@ -3698,7 +3791,7 @@ static void weld_model(const float *pos, float *nb, uint32_t first, uint32_t end
             q[0] = sum[0] / l; q[1] = sum[1] / l; q[2] = sum[2] / l;
         }
     }
-    memcpy(nb + first * 3, g_mw_n_src + first * 3, n * 12);
+    mw_encode(nb, first, n, seam);
 }
 
 /* Switch model draws between the plain pipeline and the smoothing one (avp2m_smooth). */
@@ -3768,6 +3861,9 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         if (!g_mw_pos_src) {
             g_mw_pos_src = (float *)malloc(sizeof(float) * 3 * MAX_MODEL_VERTS);
             g_mw_n_src = (float *)malloc(sizeof(float) * 3 * MAX_MODEL_VERTS);
+            g_mw_uv_src = (float *)malloc(sizeof(float) * 2 * MAX_MODEL_VERTS);
+            g_mw_tex_src = (const void **)malloc(sizeof(void *) * MAX_MODEL_VERTS);
+            g_mw_cap = (float *)malloc(sizeof(float) * MAX_MODEL_VERTS);
         }
         if (g_mw_pos_src && g_mw_n_src &&
             SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_mdl_nvb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mn))) nb = (float *)mn.pData;
@@ -4296,6 +4392,8 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                         if (idx < 4096) memcpy(cn, wnrm + idx * 3, 12);
                         else cn[0] = cn[1] = cn[2] = 0;
                         cp[0] = w->x; cp[1] = w->y; cp[2] = w->z;
+                        if (g_mw_uv_src) { g_mw_uv_src[nv_out * 2] = w->u; g_mw_uv_src[nv_out * 2 + 1] = w->v; }
+                        if (g_mw_tex_src) g_mw_tex_src[nv_out] = tex;
                     }
                     /* solid pieces carry the texture's AlphaRef in vertex alpha (x 0.49, below the 0.5
                        that selects lightmapping in shade()); ps_ms cuts texels with alpha <= it */
@@ -4364,7 +4462,12 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 3, srv);
         set_model_light(list[i].ld, list[i].tex);
         if (list[i].pn != pnon) { pnon = list[i].pn; set_pn(pnon); }
-        if (pnon) ID3D11DeviceContext_DSSetShaderResources(g_ctx, 0, 1, srv);
+        if (pnon) {
+            ID3D11ShaderResourceView *ds[2];
+            ds[0] = srv[0];
+            ds[1] = list[i].tex ? list[i].tex->hsrv : NULL;
+            ID3D11DeviceContext_DSSetShaderResources(g_ctx, 0, 2, ds);
+        }
         ID3D11DeviceContext_Draw(g_ctx, list[i].count, list[i].first);
     }
     if (pnon) { pnon = 0; set_pn(0); }
