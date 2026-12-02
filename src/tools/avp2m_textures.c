@@ -343,6 +343,10 @@ static int kind_of(const char *path)
     size_t i;
     for (i = 0; path[i] && i < sizeof up - 1; i++) up[i] = (char)(path[i] == '/' ? '\\' : toupper((unsigned char)path[i]));
     up[i] = 0;
+    if (has(up, "\\INTERFACE\\") && has(up, "\\MENUS\\SKINS\\")) {   /* the 3D characters in the menus */
+        if (has(up, "SP_MARINE") || has(up, "SP_CORPORATE") || has(up, "DUNYA") || has(up, "SP_HUMAN")) return KIND_HUMAN;
+        if (has(up, "SP_DRONE") || has(up, "PRED") || has(up, "SP_ALIEN") || has(up, "SP_ANCIENT")) return KIND_CREATURE;
+    }
     if (has(up, "\\INTERFACE\\") || has(up, "\\SPRITETEXTURES\\") || has(up, "VISION\\") || has(up, "\\SFX\\")) return KIND_FLAT;
     if (has(up, "\\SKINS\\")) {
         if (has(up, "ALIEN") || has(up, "PRED") || has(up, "HUGGER") || has(up, "QUEEN") || has(up, "BRSTR") ||
