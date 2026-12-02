@@ -1465,7 +1465,7 @@ static void set_gloss(RTexture *rt)
     if (!strstr(up, "SKINS\\")) return;
     if (strstr(up, "ALIEN") || strstr(up, "DRONE") || strstr(up, "RUNNER") || strstr(up, "PRAETORIAN") || strstr(up, "QUEEN") ||
         strstr(up, "EMPERESS") || strstr(up, "HUGGER") || strstr(up, "BRSTR") || strstr(up, "WARRIOR")) {
-        rt->gloss = 1.0f; rt->gpow = 48; rt->gmode = 1;
+        rt->gloss = 1.35f; rt->gpow = 48; rt->gmode = 1;
     } else if (strstr(up, "PRED")) {
         rt->gloss = 1.0f; rt->gpow = 18; rt->gmode = 2;
     } else if (strstr(up, "CHARACTERS\\MARINE\\") || strstr(up, "SP_MARINE") || strstr(up, "DUNYA")) {
