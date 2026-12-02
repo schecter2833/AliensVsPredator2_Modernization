@@ -6584,6 +6584,8 @@ static int __cdecl r_init(RenderInit *init)
     g_lmdebug = cvar_int("avp2m_lmdebug", 0);
     rlog("Init %lux%lu windowed=%d vsync=%d hwnd=%p", (unsigned long)g_w, (unsigned long)g_h,
          g_windowed, g_vsync, (void *)g_hwnd);
+    rlog("Init mode: dll \"%.60s\" device \"%.60s\" description \"%.80s\" %lu-bit", init->mode.render_dll,
+         init->mode.internal_name, init->mode.description, (unsigned long)init->mode.bit_depth);
 
     place_window();
 
@@ -7728,6 +7730,33 @@ static void ensure_mouse_front(void)
 static void timing_log(const char *what) { rlog("timing fix applied: %s", what); }
 static void plain_log(const char *what) { rlog("%s", what); }
 
+/* Diagnostics (cvar avp2m_dumpcshell 1): the loaded cshell.dll's image written once to
+   avp2m_cshell_image.bin in the game folder, addresses as in memory (offset = RVA), for finding crashes
+   in game code that isn't on disk as a plain file (it is unpacked from a .rez to the temp folder). */
+static void dump_cshell_image(void)
+{
+    static HMODULE done;
+    HMODULE m;
+    uint8_t *b;
+    DWORD size, i, w;
+    HANDLE f;
+    if (!cvar_int("avp2m_dumpcshell", 0)) return;
+    m = GetModuleHandleA("cshell.dll");
+    if (!m || m == done) return;
+    done = m;
+    b = (uint8_t *)m;
+    size = ((IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew))->OptionalHeader.SizeOfImage;
+    f = CreateFileA("avp2m_cshell_image.bin", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    for (i = 0; i < size; i += 4096) {
+        static const uint8_t zero[4096];
+        const void *src = readable(b + i, 4096) ? (const void *)(b + i) : (const void *)zero;
+        WriteFile(f, src, 4096, &w, NULL);
+    }
+    CloseHandle(f);
+    rlog("cshell.dll image at %p, %lu bytes, written to avp2m_cshell_image.bin (avp2m_dumpcshell)", (void *)b, (unsigned long)size);
+}
+
 static void __cdecl r_swap_buffers(uint32_t flags)
 {
     (void)flags;
@@ -7769,7 +7798,7 @@ static void __cdecl r_swap_buffers(uint32_t flags)
             on = cvar_int("avp2m_cursorhooks", 1) != 0;
             if (on) avp2m_cursor_hooks_init(cursor_log, cursor_map, NULL);
         }
-        if (now - last > 1000) { if (on) avp2m_hook_cursor_apis(); avp2m_screenpos_install(plain_log); avp2m_hook_game_clock(plain_log); avp2m_movement_fix(cvar_int("avp2m_movefix", 0), plain_log); avp2m_mouse_fix(cvar_int("avp2m_mousefix", 0), cvar_int("avp2m_mousegain", 200), plain_log); avp2m_host_safety(cvar_int("avp2m_hostsafety", 0), plain_log); avp2m_ph_fixes(cvar_int("avp2m_phfixes", 0), plain_log); avp2m_browser_safety(cvar_int("avp2m_browsersafety", 0), plain_log); avp2m_unified_menu(cvar_int("avp2m_unified", 0), plain_log); ensure_mouse_front(); last = now; }
+        if (now - last > 1000) { if (on) avp2m_hook_cursor_apis(); avp2m_screenpos_install(plain_log); avp2m_hook_game_clock(plain_log); avp2m_movement_fix(cvar_int("avp2m_movefix", 0), plain_log); avp2m_mouse_fix(cvar_int("avp2m_mousefix", 0), cvar_int("avp2m_mousegain", 200), plain_log); avp2m_host_safety(cvar_int("avp2m_hostsafety", 0), plain_log); avp2m_ph_fixes(cvar_int("avp2m_phfixes", 0), plain_log); avp2m_browser_safety(cvar_int("avp2m_browsersafety", 0), plain_log); avp2m_unified_menu(cvar_int("avp2m_unified", 0), plain_log); ensure_mouse_front(); dump_cshell_image(); last = now; }
     }
     {   /* automated test runs: avp2m_quitafter N closes the game N seconds after the first frame */
         static DWORD t0;
@@ -8114,7 +8143,7 @@ __declspec(dllexport) void __cdecl RenderDLLSetup(RenderStruct *rs)
 
 /* Display modes: everything the primary output supports at 32 bpp, plus the
  * classic 4:3 modes, deduplicated, smallest first. */
-static void add_mode(RenderMode **head, uint32_t w, uint32_t h, const char *desc)
+static void add_mode(RenderMode **head, uint32_t w, uint32_t h, const char *dev, const char *desc)
 {
     RenderMode *m, **pp;
     for (m = *head; m; m = m->next)
@@ -8123,7 +8152,7 @@ static void add_mode(RenderMode **head, uint32_t w, uint32_t h, const char *desc
     if (!m) return;
     m->hardware = 1;
     lstrcpynA(m->render_dll, "avp2m_d3d11.ren", sizeof m->render_dll);
-    lstrcpynA(m->internal_name, "D3D11", sizeof m->internal_name);
+    lstrcpynA(m->internal_name, dev, sizeof m->internal_name);
     lstrcpynA(m->description, desc, sizeof m->description);
     m->width = w;
     m->height = h;
@@ -8139,7 +8168,13 @@ __declspec(dllexport) RenderMode *__cdecl GetSupportedModes(void)
     IDXGIFactory *f = NULL;
     IDXGIAdapter *a = NULL;
     IDXGIOutput *o = NULL;
-    char desc[128] = "Direct3D 11";
+    /* named as the stock d3d.ren names its modes: the display device (\\.\DISPLAY1) as the internal
+       name, the graphics card as the description. The game saves them (CARDDESC) and its Graphics menu
+       lists only modes whose names match the saved ones; with other names its resolution list stayed
+       empty and leaving the menu crashed in cshell.dll reading entry 0 of it. The description is left
+       empty: the game starts from its saved settings, so its current mode has an empty description, and the
+       menu compares that too */
+    char desc[128] = "", dev[64] = "\\\\.\\DISPLAY1";
     /* 4:3 sizes are always offered: the image is scaled into the window, the monitor's mode never changes,
        and a 4:3 game resolution keeps the classic HUD layout (1920x1440 matches a 1440-line display) */
     static const uint32_t classic[][2] = { { 640, 480 }, { 800, 600 }, { 1024, 768 }, { 1280, 960 },
@@ -8152,10 +8187,13 @@ __declspec(dllexport) RenderMode *__cdecl GetSupportedModes(void)
         if (SUCCEEDED(IDXGIAdapter_GetDesc(a, &ad))) {
             char name[100];
             WideCharToMultiByte(CP_ACP, 0, ad.Description, -1, name, sizeof name, NULL, NULL);
-            wsprintfA(desc, "D3D11 - %.100s", name);
+            (void)name;   /* the description stays empty, see above */
         }
         if (SUCCEEDED(IDXGIAdapter_EnumOutputs(a, 0, &o))) {
             UINT n = 0;
+            DXGI_OUTPUT_DESC od;
+            if (SUCCEEDED(IDXGIOutput_GetDesc(o, &od)))
+                WideCharToMultiByte(CP_ACP, 0, od.DeviceName, -1, dev, sizeof dev, NULL, NULL);
             IDXGIOutput_GetDisplayModeList(o, DXGI_FORMAT_B8G8R8A8_UNORM, 0, &n, NULL);
             if (n) {
                 DXGI_MODE_DESC *md = (DXGI_MODE_DESC *)calloc(n, sizeof *md);
@@ -8163,7 +8201,7 @@ __declspec(dllexport) RenderMode *__cdecl GetSupportedModes(void)
                     UINT k;
                     for (k = 0; k < n; k++)
                         if (md[k].Width >= 640 && md[k].Height >= 480)
-                            add_mode(&head, md[k].Width, md[k].Height, desc);
+                            add_mode(&head, md[k].Width, md[k].Height, dev, desc);
                 }
                 free(md);
             }
@@ -8172,11 +8210,11 @@ __declspec(dllexport) RenderMode *__cdecl GetSupportedModes(void)
         IDXGIAdapter_Release(a);
     }
     if (f) IDXGIFactory_Release(f);
-    for (i = 0; i < (int)(sizeof classic / sizeof classic[0]); i++) add_mode(&head, classic[i][0], classic[i][1], desc);
+    for (i = 0; i < (int)(sizeof classic / sizeof classic[0]); i++) add_mode(&head, classic[i][0], classic[i][1], dev, desc);
     /* and the mode the game runs in now, even if this display doesn't list it (set up on another monitor,
        or a remote session at a smaller size): the Graphics menu looks the current mode up in this list and
        crashed in cshell.dll when it wasn't there */
-    if (g_w >= 640 && g_h >= 480) add_mode(&head, g_w, g_h, desc);
+    if (g_w >= 640 && g_h >= 480) add_mode(&head, g_w, g_h, dev, desc);
     return head;
 }
 
