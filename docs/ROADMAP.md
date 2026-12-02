@@ -6,7 +6,7 @@ The guiding rule: **never modify the original game modules or data** (`CShell.DL
 
 The project runs on two tracks that share the renderer, launcher and tools:
 
-- **Compatible** (Phases 0-9 below): everything runs beside the stock game files, game code is only patched in memory, and multiplayer with stock 1.0.9.6 / Primal Hunt players and servers keeps working. This is what releases ship today.
+- **Compatible** (Phases 0-9 below, with 5b): everything runs beside the stock game files, game code is only patched in memory, and multiplayer with stock 1.0.9.6 / Primal Hunt players and servers keeps working. This is what releases ship today.
 - **Modern** (the "Modern track" section below): single player first, with our own game code, so new models, animations, mechanics and lighting are not limited by what stock clients must agree on. Multiplayer is left out at first; if the track gains a community, its multiplayer is worked out with that community.
 
 Rendering features (textures, ray-traced lighting, upscaling) only change what each player sees, so they work on both tracks, multiplayer included.
@@ -64,11 +64,13 @@ Client-side only, so no effect on multiplayer.
 
 ## Phase 1b: Modern graphics and mod support
 Our renderer owns every pixel, so graphics upgrades can live there without touching game files (multiplayer stays compatible).
-- [ ] Texture replacement: load high-res PNG/DDS overrides from a `mods/textures/` folder, keyed by the original texture name, with the stock texture as fallback
+- [x] Texture replacement: load high-res PNG/DDS overrides from a `mods/textures/` folder, keyed by the original texture name, with the stock texture as fallback
+- [x] Menus drawn at screen resolution instead of a stretched 640x480 page (`avp2m_menuss`); menu fonts and other 2D art upscaled, matched by content (`mods\\surfaces`, `avp2m_surfdump`, `UPSCALE_MENUS.bat`)
+- [x] Starfields (menu backdrops and level skies) rebuilt with sharp stars after upscaling (`tools/textures/sharpen_stars.py`)
 - [ ] Mod load order: several mod folders stacked, later folders win
 - [ ] Shader-based lighting: per-pixel lightmap filtering, gamma-correct blending, optional bloom and tonemapping
 - [ ] Anti-aliasing (MSAA, plus an optional post-process AA), anisotropic filtering, and supersampling
-- [ ] Normal and specular map support for replacement textures
+- [x] Normal and specular map support for replacement textures (generated normal maps, sheen; see M1)
 - [ ] User shader hooks (a ReShade-style post-process chain, loaded from files)
 - [ ] Model replacement (higher-poly models) once the model format is mapped
 - [ ] Config file for all of the above, plus an in-game toggle
@@ -133,6 +135,14 @@ One place to start everything, for both games.
 - [ ] **Multiplayer for both games from one menu.** A server browser in the same launcher that reads the community master server for both games, shows AVP2 and Primal Hunt servers side by side, and starts the matching game to join (the two games' servers aren't cross-compatible). Hosting from the same menu.
 - [ ] Shared settings (resolution, graphics, controls) applied to both games.
 
+## Phase 5b: Linux and Steam Deck (through Proton / Wine)
+The games are 32-bit Windows programs, so on Linux they run under Wine or Steam's Proton. Proton's DXVK turns Direct3D 11 into Vulkan and handles it well, so the renderer itself should mostly work; what is Windows-only is around it. Mid-roadmap, well before the Modern track's native build, because Steam Deck and Linux players can use it right away.
+- [ ] Test both games with our renderer under Proton (Steam) and plain Wine + DXVK: menus, levels, video, multiplayer against stock servers; record what breaks
+- [ ] Launcher: find the games in Wine prefixes / Steam's compatdata, paths without drive-letter assumptions, a working desktop shortcut
+- [ ] Helper scripts in portable form (the `.bat` files as shell scripts too, or one cross-platform tool), Real-ESRGAN's Linux build for the texture and menu upscalers
+- [ ] Steam Deck: controller layout (with the controller support of Phase 2), 1280x800 and 16:10 menus and HUD, performance presets
+- [ ] A Linux / Steam Deck section in the player guide
+
 ## Phase 6: Level creation tools
 - [ ] Document the original toolchain (the AVP2 SDK's DEdit and the level compile steps) and get it running on modern Windows.
 - [ ] Modern pipeline: edit levels in Blender (or a dedicated editor) and compile to the game's `.DAT` format. Existing community tools to build on: DAT importers for Blender and the DAT to LTA converter (see [references.md](references.md)).
@@ -164,6 +174,7 @@ A diverging edition for single player and modding, built on the same renderer an
 - [ ] Decide the code base for game logic: in-memory patches at first (as today), then the client shell and server objects rebuilt from source. Before shipping modified game code built from Monolith's AVP2 SDK, check what its licence allows next to GPL-3.0; the reconstruction projects (AVP2-Reconstructed, avp2src) are the other route.
 - [ ] Its own launcher mode and save folder, so it never mixes with a stock install or the Compatible track.
 - [ ] One mod format: a folder (or archive) with a manifest listing textures, models, animations, levels and code changes, loaded in a set order; a mod manager in the launcher.
+- [ ] **Portability rule from the start:** new engine and game code talks to the operating system and the GPU only through thin layers (windowing/input/files/sound behind one platform interface, rendering behind one graphics interface with a Vulkan-capable path), so the native Linux build of M5 is a port of those layers, not a rewrite.
 
 ### M1: Content pipeline (textures, models, animations)
 - [x] Texture replacement (`mods\textures`) and texture tools: extract the games' textures, AI-upscale them on the player's own GPU (`UPSCALE_TEXTURES.bat`, Real-ESRGAN x4plus) — shared with the Compatible track
@@ -172,7 +183,8 @@ A diverging edition for single player and modding, built on the same renderer an
 - [ ] Model replacement loader: glTF meshes on the original skeletons, so every existing animation plays on a new model
 - [ ] Animation replacement under the same names (better motion, same timing contract with the game code)
 - [ ] New skeletons with retargeting (for example AVP 2010-style rigs), then brand-new animations, called from our game code
-- [ ] GPU smoothing of stock models (D3D11 tessellation, PN triangles) with hard edges kept, as a no-content improvement
+- [x] GPU smoothing of stock models (D3D11 tessellation, PN triangles, `avp2m_smooth`, Home), welded across a model's pieces, as a no-content improvement
+- [x] Displacement on smoothed models from height maps made from the upscaled skins (`<skin>_h.dds`, `avp2m_displace`, Page Up), seam-aware so no cracks open
 
 ### M2: Ray-traced lighting
 AVP2 levels are 10,000-40,000 triangles, so rays can be traced in D3D11 compute shaders on any modern GPU, in the current 32-bit game; hardware ray tracing (DXR) needs Direct3D 12 (to be confirmed for a 32-bit process) or the 64-bit engine.
@@ -191,6 +203,10 @@ AVP2 levels are 10,000-40,000 triangles, so rays can be traced in D3D11 compute 
 
 ### M4: Multiplayer, with the community
 - [ ] Once the track has players: its own server list and master, mod sets downloaded by the launcher from the server, and netcode work on the rebuilt engine
+
+### M5: Native Linux build (last)
+- [ ] Linux versions of the platform and graphics layers (Vulkan renderer, SDL or similar for windows, input and sound), 64-bit, built and tested in CI next to Windows
+- [ ] Native Linux packages (and a native Steam Deck build), reading the player's own game files as on Windows
 
 ## Non-goals (for now)
 - Rewriting the game logic in `CShell` / `Object.LTO` on the Compatible track (it would break multiplayer verification); the Modern track may
