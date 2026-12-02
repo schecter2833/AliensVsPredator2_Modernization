@@ -456,7 +456,7 @@ static const char k_hlsl_pn[] =
     /* small detail (teeth, claws, spikes) stays as modelled: bending it pushes it through what lies close behind
        (the gums), which flickers as the model moves; only edges that are large for their distance bend */
     "float3 ecp(float3 pi, float3 pj, float3 ni, float3 nj) { float sz = length(pj - pi) / max(length((pi + pj) * 0.5 - pcam.xyz), 1);\n"
-    "  float k = pnp.x * smoothstep(0.25, 0.8, dot(ni, nj)) * smoothstep(0.012, 0.035, sz);\n"
+    "  float k = pnp.x * smoothstep(0.25, 0.8, dot(ni, nj)) * smoothstep(0.006, 0.02, sz);\n"
     "  return (2 * pi + pj - k * dot(pj - pi, ni) * ni) / 3; }\n"
     "float efac(float3 a, float3 b) { float3 m = (a + b) * 0.5; float d = max(length(m - pcam.xyz), 1);\n"
     "  return clamp(length(b - a) / d * pnp.z, 1, pnp.y); }\n"
@@ -467,10 +467,10 @@ static const char k_hlsl_pn[] =
     "  float3 e = (o.b210 + o.b120 + o.b021 + o.b012 + o.b102 + o.b201) / 6, v = (p1 + p2 + p3) / 3; o.b111 = e + (e - v) / 2;\n"
     "  return o; }\n"
     "[domain(\"tri\")] [partitioning(\"fractional_odd\")] [outputtopology(\"triangle_cw\")] [outputcontrolpoints(3)]\n"
-    "[patchconstantfunc(\"pcf\")] [maxtessfactor(16.0)]\n"
+    "[patchconstantfunc(\"pcf\")] [maxtessfactor(32.0)]\n"
     "CP hs_pn(InputPatch<CP, 3> ip, uint id : SV_OutputControlPointID) { return ip[id]; }\n"
     "[domain(\"tri\")] [partitioning(\"fractional_odd\")] [outputtopology(\"triangle_ccw\")] [outputcontrolpoints(3)]\n"
-    "[patchconstantfunc(\"pcf\")] [maxtessfactor(16.0)]\n"
+    "[patchconstantfunc(\"pcf\")] [maxtessfactor(32.0)]\n"
     "CP hs_pn_ccw(InputPatch<CP, 3> ip, uint id : SV_OutputControlPointID) { return ip[id]; }\n"
     "[domain(\"tri\")] VO ds_pn(PC pc, float3 bc : SV_DomainLocation, const OutputPatch<CP, 3> cp) {\n"
     "  float w = bc.x, u = bc.y, v = bc.z; VO o;\n"
@@ -4294,7 +4294,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         D3D11_MAPPED_SUBRESOURCE mp;
         if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_cbpn, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
             float *o = (float *)mp.pData;
-            o[0] = (float)g_smooth / 100.0f; o[1] = 8.0f; o[2] = 48.0f; o[3] = 0;
+            o[0] = (float)g_smooth / 100.0f; o[1] = 24.0f; o[2] = (float)cvar_int("avp2m_smoothdetail", 160); o[3] = 0;
             o[4] = campos[0]; o[5] = campos[1]; o[6] = campos[2]; o[7] = 0;
             ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cbpn, 0);
         }
