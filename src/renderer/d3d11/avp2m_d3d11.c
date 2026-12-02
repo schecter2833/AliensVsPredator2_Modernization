@@ -517,11 +517,14 @@ static const char k_hlsl3d[] =
        glossy skins (aliens, predators); msp.x strength, msp.y sharpness, mcam the camera */
     /* msp.z 1: one wet material (aliens). 2: predators, metal and skin told apart per pixel by colour:
        grey and fairly bright is armour (sharp highlight tinted by the metal), coloured is skin (soft sheen) */
-    "float3 sheen(float3 Nb, float3 wp, float3 lit, float3 alb) { if (msp.x <= 0) return float3(0, 0, 0);\n"
+    "float3 sheen(float3 mN0, float3 Nb, float3 wp, float3 lit, float3 alb) { if (msp.x <= 0) return float3(0, 0, 0);\n"
     "  float3 V = normalize(mcam.xyz - wp); float3 L = mld.w > 0.001 ? mld.xyz : V; float3 H = normalize(L + V);\n"
     "  float dl = mld.w > 0.001 ? 1.6 : 0.5; float nh = saturate(dot(Nb, H)); float fr = pow(1 - saturate(dot(Nb, V)), 4);\n"
     "  float3 tint = lit * 0.7 + 0.3 * dot(lit, 0.333);\n"
-    "  if (msp.z < 1.5) return (pow(nh, msp.y) * dl + fr * 0.35) * msp.x * tint;\n"
+    /* aliens: the highlight off a half-bumped normal and sharper, so a smooth dome breaks into wet streaks
+       along the ridges instead of one broad plastic shine or sparkle; little sheen with no real light */
+    "  if (msp.z < 1.5) { float nh2 = saturate(dot(normalize(Nb + mN0), H));\n"
+    "    return (pow(nh2, msp.y * 1.5) * (mld.w > 0.001 ? 1.3 : 0.2) + fr * 0.18) * msp.x * dot(tint, 0.333); }\n"
     "  float mx = max(alb.r, max(alb.g, alb.b)), mn = min(alb.r, min(alb.g, alb.b)), lu = dot(alb, 0.333);\n"
     "  float metal = metalof(alb);\n"
     "  float3 m = pow(nh, 72) * dl * 2.2 * lerp(float3(1, 1, 1), alb / max(lu, 0.05), 0.6) + fr * 0.25;\n"
@@ -535,7 +538,7 @@ static const char k_hlsl3d[] =
     "  if (lmscale.y > 2.5) return float4(lmc, 1);\n"
     "  if (lmscale.y > 1.5) return float4(i.c.rgb, 1);\n"
     "  if (lmscale.y > 0.5) return float4(saturate(l), 1);\n"
-    "  float3 o = c.rgb * l + sheen(Nb, i.wp, l, c.rgb); return float4(post(fogit(lmscale.z > 0.5 ? o : saturate(o), i.wp)), 1); }\n"
+    "  float3 o = c.rgb * l + sheen(N, Nb, i.wp, l, c.rgb); return float4(post(fogit(lmscale.z > 0.5 ? o : saturate(o), i.wp)), 1); }\n"
     "float4 ps(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.5); return shade(i, c); }\n"
     "float4 ps_nc(VO i) : SV_Target { return shade(i, t.Sample(s, i.uv)); }\n"
     "float4 ps_fb(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); float4 o = shade(i, c);\n"
@@ -559,7 +562,7 @@ static const char k_hlsl3d[] =
     "  return o; }\n"
     "float4 ps_mdl(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); float3 N = mN(i);\n"
     "  float ml = dot(i.c.rgb, 0.333); float3 Nb = bumpNk(N, i.wp, i.uv, bumpk(c.rgb));\n"
-    "  float3 o = c.rgb * i.c.rgb * bumpg(N, Nb, sgrad(N, i.wp, ddx(ml), ddy(ml)), ml) + sheen(Nb, i.wp, i.c.rgb, c.rgb) * c.a;\n"
+    "  float3 o = c.rgb * i.c.rgb * bumpg(N, Nb, sgrad(N, i.wp, ddx(ml), ddy(ml)), ml) + sheen(N, Nb, i.wp, i.c.rgb, c.rgb) * c.a;\n"
     "  return float4(post(fogit(lmscale.z > 0.5 ? o : saturate(o), i.wp)), c.a * i.c.a); }\n";
 
 static const char k_hlsl[] =
