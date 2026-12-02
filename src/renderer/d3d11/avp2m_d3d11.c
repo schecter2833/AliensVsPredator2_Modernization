@@ -457,12 +457,21 @@ static const char k_hlsl3d[] =
     /* normal maps (avp2m_normals, strength in lmscale.w): the tangent frame from screen-space derivatives
        (no tangents in the vertex data), the map's xy scaled by the strength */
     "float3 gN(float3 wp) { return normalize(cross(ddx(wp), ddy(wp))); }\n"
-    "float3 bumpN(float3 N, float3 wp, float2 uv) { if (lmscale.w <= 0) return N;\n"
-    "  float2 mxy = nm.Sample(s, uv).xy * 2 - 1; float3 m = float3(mxy * lmscale.w, sqrt(saturate(1 - dot(mxy, mxy))));\n"
+    /* models carry their smooth normal (octahedral) in the second coordinates: shading against it, not the
+       flat triangle, keeps faces round; turned to face the same side as the triangle */
+    "float3 oct(float2 e) { float3 n = float3(e, 1 - abs(e.x) - abs(e.y)); if (n.z < 0) n.xy = (1 - abs(n.yx)) * sign(n.xy); return normalize(n); }\n"
+    "float3 mN(VO i) { float3 g = gN(i.wp); if (msp.w < 0.5) return g; float3 n = oct(i.luv); return dot(n, g) < 0 ? -n : n; }\n"
+    "float metalof(float3 alb) { float mx = max(alb.r, max(alb.g, alb.b)), mn = min(alb.r, min(alb.g, alb.b));\n"
+    "  return saturate(1 - (mx - mn) / max(mx, 0.05) * 3.5) * saturate((dot(alb, 0.333) - 0.18) * 4); }\n"
+    /* metal (predator armour and mask, marine gear) gets a smoother surface than skin: a quarter of the relief */
+    "float bumpk(float3 alb) { return msp.z > 1.5 ? 1 - 0.75 * metalof(alb) : 1; }\n"
+    "float3 bumpNk(float3 N, float3 wp, float2 uv, float k) { if (lmscale.w <= 0) return N;\n"
+    "  float2 mxy = nm.Sample(s, uv).xy * 2 - 1; float3 m = float3(mxy * lmscale.w * k, sqrt(saturate(1 - dot(mxy, mxy))));\n"
     "  float3 dp1 = ddx(wp), dp2 = ddy(wp); float2 du1 = ddx(uv), du2 = ddy(uv);\n"
     "  float3 a = cross(dp2, N), b = cross(N, dp1); float3 T = a * du1.x + b * du2.x; float3 B = a * du1.y + b * du2.y;\n"
     "  float im = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-20));\n"
     "  return normalize(T * im * m.x + B * im * m.y + N * max(m.z, 0.05)); }\n"
+    "float3 bumpN(float3 N, float3 wp, float2 uv) { return bumpNk(N, wp, uv, 1); }\n"
     /* baked light has no direction: take it from where the lightmap (or vertex light) gets brighter
        across the surface, and shade the bumped normal against that, relative to the flat surface */
     /* light direction for baked light: models bring theirs (mld); lightmapped surfaces take it from the
@@ -514,13 +523,13 @@ static const char k_hlsl3d[] =
     "  float3 tint = lit * 0.7 + 0.3 * dot(lit, 0.333);\n"
     "  if (msp.z < 1.5) return (pow(nh, msp.y) * dl + fr * 0.35) * msp.x * tint;\n"
     "  float mx = max(alb.r, max(alb.g, alb.b)), mn = min(alb.r, min(alb.g, alb.b)), lu = dot(alb, 0.333);\n"
-    "  float metal = saturate(1 - (mx - mn) / max(mx, 0.05) * 3.5) * saturate((lu - 0.18) * 4);\n"
+    "  float metal = metalof(alb);\n"
     "  float3 m = pow(nh, 72) * dl * 2.2 * lerp(float3(1, 1, 1), alb / max(lu, 0.05), 0.6) + fr * 0.25;\n"
     "  float3 k = (pow(nh, 18) * dl * 0.45 + fr * 0.2).xxx;\n"
     "  return lerp(k, m, metal) * msp.x * tint; }\n"
     "float4 shade(VO i, float4 c) {\n"
     "  float3 lmc = lm.Sample(sl, i.luv).rgb * lmscale.x * i.c.a;\n"
-    "  float3 N = gN(i.wp), Nb = bumpN(N, i.wp, i.uv); float3 l = wlight(i, N, Nb);\n"
+    "  float3 N = mN(i), Nb = bumpNk(N, i.wp, i.uv, bumpk(c.rgb)); float3 l = wlight(i, N, Nb);\n"
     "  if (sunc.w > 0.5 && i.c.a < 0.5) l += sunc.rgb * saturate(dot(Nb, sund.xyz));\n"
     "  if (lmscale.y > 3.5) return float4(lerp(dot(c.rgb, 0.33).xxx, i.c.a > 0.5 ? float3(1,0.2,0.2) : float3(0.2,1,0.2), 0.5), 1);\n"
     "  if (lmscale.y > 2.5) return float4(lmc, 1);\n"
@@ -548,8 +557,8 @@ static const char k_hlsl3d[] =
     "    o.rgb = lerp(fc, o.rgb, fogf(i.wp)); }\n"
     "  if (wf.w > 0.5) o.rgb = wf.z > 1.5 ? o.rgb : (wf.z > 0.5 ? o.rgb * lsc.rgb : post(o.rgb));\n"
     "  return o; }\n"
-    "float4 ps_mdl(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); float3 N = gN(i.wp);\n"
-    "  float ml = dot(i.c.rgb, 0.333); float3 Nb = bumpN(N, i.wp, i.uv);\n"
+    "float4 ps_mdl(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); float3 N = mN(i);\n"
+    "  float ml = dot(i.c.rgb, 0.333); float3 Nb = bumpNk(N, i.wp, i.uv, bumpk(c.rgb));\n"
     "  float3 o = c.rgb * i.c.rgb * bumpg(N, Nb, sgrad(N, i.wp, ddx(ml), ddy(ml)), ml) + sheen(Nb, i.wp, i.c.rgb, c.rgb) * c.a;\n"
     "  return float4(post(fogit(lmscale.z > 0.5 ? o : saturate(o), i.wp)), c.a * i.c.a); }\n";
 
@@ -1453,6 +1462,8 @@ static void set_gloss(RTexture *rt)
         rt->gloss = 1.0f; rt->gpow = 48; rt->gmode = 1;
     } else if (strstr(up, "PRED")) {
         rt->gloss = 1.0f; rt->gpow = 18; rt->gmode = 2;
+    } else if (strstr(up, "CHARACTERS\\MARINE\\") || strstr(up, "SP_MARINE") || strstr(up, "DUNYA")) {
+        rt->gloss = 0.4f; rt->gpow = 14; rt->gmode = 2;   /* sweaty skin and satin gear, grey metal parts sharper */
     }
 }
 
@@ -3230,7 +3241,7 @@ static uint32_t g_nvis_objs, g_nvis_seen;
  *   triangle +0x00 u16 indices[3], +0x08 uv[3] (float pairs) */
 typedef const float *(__fastcall *PFN_NodeXforms)(void *self, void *edx);
 /* blend: 0 solid, 1 alpha (object alpha < 255), 2 additive (flags2 0x04) */
-typedef struct MdlDraw { RTexture *tex; RTexture *env; UINT first, count; int blend; int cull; float ld[4]; } MdlDraw;
+typedef struct MdlDraw { RTexture *tex; RTexture *env; UINT first, count; int blend; int cull; float ld[5]; } MdlDraw;
 static float g_ml_cam[4];   /* camera position for the sheen, set with each scene */
 static int g_gloss = 100;   /* cvar avp2m_gloss: wet sheen strength in percent, 0 off */
 static int g_envmap = 1;   /* cvar avp2m_envmap: FLAG_ENVIRONMENTMAP models add their skin's linked environment texture */
@@ -3248,7 +3259,7 @@ static void set_model_light(const float *ld, const RTexture *tex)
         o[4] = tex && ld ? tex->gloss * (float)g_gloss / 100.0f : 0;
         o[5] = tex && tex->gpow > 0 ? tex->gpow : 32;
         o[6] = tex ? tex->gmode : 0;
-        o[7] = 0;
+        o[7] = ld ? ld[4] : 0;   /* 1: the second texture coordinates carry the smooth normal */
         memcpy(o + 8, g_ml_cam, 16);
         ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cbml, 0);
     }
@@ -3459,6 +3470,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
     static MdlDraw list[1024];
     static float skinned[4096 * 3];
     static float envuv[4096 * 2];
+    static float vnrm[4096 * 2];   /* each vertex's smooth normal, octahedron-encoded, for normal maps */
     static uint32_t light[4096];
     D3D11_MAPPED_SUBRESOURCE mv, mc;
     WVertex *vv;
@@ -3766,6 +3778,15 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                 xform34(om, acc, wp);
                 memcpy(skinned + vi * 3, wp, sizeof wp);
                 rot33(om, nrm, n2);
+                {   /* the smooth normal for the normal-mapped shading (octahedral encoding, world space) */
+                    float ax = fabsf(n2[0]), ay = fabsf(n2[1]), az = fabsf(n2[2]), sum = ax + ay + az + 1e-9f;
+                    float px = n2[0] / sum, py = n2[1] / sum;
+                    if (n2[2] < 0) {
+                        float qx = (1 - fabsf(py)) * (px >= 0 ? 1 : -1), qy = (1 - fabsf(px)) * (py >= 0 ? 1 : -1);
+                        px = qx; py = qy;
+                    }
+                    if (vi < 4096) { vnrm[vi * 2] = px; vnrm[vi * 2 + 1] = py; }
+                }
                 if (penv) {   /* sphere map from the view-space normal */
                     float ln = sqrtf(n2[0] * n2[0] + n2[1] * n2[1] + n2[2] * n2[2]) + 1e-6f;
                     envuv[vi * 2]     = 0.5f + 0.5f * (n2[0] * cr[0] + n2[1] * cr[1] + n2[2] * cr[2]) / ln;
@@ -3957,6 +3978,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                 for (kk = 0; kk < 3; kk++) list[nd].ld[kk] = dl > 1e-6f ? dsum[kk] / dl : 0;
                 list[nd].ld[3] = dl > 1e-6f ? dl / (dl + amb + 0.05f) : 0;
             }
+            list[nd].ld[4] = penv ? 0.0f : 1.0f;
             list[nd].tex = tex;
             list[nd].env = penv;
             list[nd].cull = pcull;
@@ -3972,7 +3994,9 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                     if (idx >= nverts) idx = 0;
                     w->x = skinned[idx * 3]; w->y = skinned[idx * 3 + 1]; w->z = skinned[idx * 3 + 2];
                     w->u = uv[c * 2]; w->v = uv[c * 2 + 1];
-                    if (penv) { w->lu = envuv[idx * 2]; w->lv = envuv[idx * 2 + 1]; } else w->lu = w->lv = 0;
+                    if (penv) { w->lu = envuv[idx * 2]; w->lv = envuv[idx * 2 + 1]; }
+                    else if (idx < 4096) { w->lu = vnrm[idx * 2]; w->lv = vnrm[idx * 2 + 1]; }
+                    else w->lu = w->lv = 0;
                     w->rgba = 0;
                     /* solid pieces carry the texture's AlphaRef in vertex alpha (x 0.49, below the 0.5
                        that selects lightmapping in shade()); ps_ms cuts texels with alpha <= it */
