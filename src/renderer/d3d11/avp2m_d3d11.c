@@ -501,13 +501,12 @@ static const char k_hlsl_pn[] =
     "  o.uv = cp[0].uv * w + cp[1].uv * u + cp[2].uv * v; o.luv = cp[0].luv * w + cp[1].luv * u + cp[2].luv * v;\n"
     "  o.c = cp[0].c * w + cp[1].c * u + cp[2].c * v;\n"
     /* pushed along the smooth normal by the skin's height map (or the guess without one), up to each
-       vertex's cap; an edge with a seam at either end stays put (the sides would push apart), any other
-       edge moves the same from both triangles */
+       vertex's cap, less toward seam corners (the sides there would push apart) */
     "  float A = damp(); if (A > 0) { float3 n = cp[0].n * w + cp[1].n * u + cp[2].n * v; float ln = dot(n, n);\n"
     "    float cap = cp[0].dc.y * w + cp[1].dc.y * u + cp[2].dc.y * v;\n"
-    "    float f = (1 - (1 - cp[1].dc.x * cp[2].dc.x) * (1 - smoothstep(0, 0.15, w)))\n"
-    "            * (1 - (1 - cp[2].dc.x * cp[0].dc.x) * (1 - smoothstep(0, 0.15, u)))\n"
-    "            * (1 - (1 - cp[0].dc.x * cp[1].dc.x) * (1 - smoothstep(0, 0.15, v)));\n"
+    /* weight from the corners alone (seam corners 0): on a shared edge it depends only on that edge's two
+       ends, so both triangles push its points alike; a seam edge has seam corners at both ends and stays put */
+    "    float f = smoothstep(0, 0.5, cp[0].dc.x * w + cp[1].dc.x * u + cp[2].dc.x * v);\n"
     "    float hgt; if (mcr.w > 0.5) { uint hw, hh, hn; ht.GetDimensions(0, hw, hh, hn);\n"
     "      hgt = ht.SampleLevel(s, o.uv, max(log2(max(hw, hh) / 256.0), 0)).r * 2 - 1; } else hgt = dheight(o.uv);\n"
     "    if (ln > 1e-8) { p += n * rsqrt(ln) * hgt * min(A, cap) * f;\n"
@@ -3731,10 +3730,59 @@ static float mw_dist(const float *a, const float *b)
     return sqrtf(x * x + y * y + z * z);
 }
 
+/* One grouping pass: vertices in the same cell of a 1/8-unit grid (shifted by off) are one place. Their
+   normals are averaged, a place with other texture coordinates or skins among its vertices is a seam, and
+   all take the smallest cap among them. */
+static void weld_pass(const float *pos, uint32_t first, uint32_t n, float off, uint8_t *seam)
+{
+    uint32_t i, j, k;
+    for (i = 0; i < n; i++) {
+        g_mw_order[i] = i;
+        for (k = 0; k < 3; k++) g_mw_key[i * 3 + k] = (int32_t)floorf(pos[(first + i) * 3 + k] * 8.0f + off);
+    }
+    memcpy(g_mw_n, g_mw_n_src + first * 3, n * 12);
+    qsort(g_mw_order, n, sizeof(uint32_t), mw_cmp);
+    for (i = 0; i < n; i = j) {
+        float sum[3] = { 0, 0, 0 }, l, cap = 1e30f;
+        int sm = 0;
+        uint32_t f0 = first + g_mw_order[i];
+        for (j = i; j < n && !mw_cmp(&g_mw_order[i], &g_mw_order[j]); j++) {
+            /* each distinct normal once (a vertex repeats once per triangle that uses it) */
+            const float *q = g_mw_n + g_mw_order[j] * 3;
+            uint32_t fj = first + g_mw_order[j];
+            int dup = 0;
+            for (k = i; k < j && !dup; k++) {
+                const float *r2 = g_mw_n + g_mw_order[k] * 3;
+                dup = fabsf(r2[0] - q[0]) < 1e-4f && fabsf(r2[1] - q[1]) < 1e-4f && fabsf(r2[2] - q[2]) < 1e-4f;
+            }
+            if (!dup) { sum[0] += q[0]; sum[1] += q[1]; sum[2] += q[2]; }
+            /* other texture coordinates or skin, or the same place but not quite the same position (pieces
+               that meet without sharing vertices): the two sides would move apart */
+            if ((g_mw_uv_src && g_mw_tex_src &&
+                 (g_mw_tex_src[fj] != g_mw_tex_src[f0] || fabsf(g_mw_uv_src[fj * 2] - g_mw_uv_src[f0 * 2]) > 1e-4f ||
+                  fabsf(g_mw_uv_src[fj * 2 + 1] - g_mw_uv_src[f0 * 2 + 1]) > 1e-4f)) ||
+                fabsf(pos[fj * 3] - pos[f0 * 3]) > 1e-3f || fabsf(pos[fj * 3 + 1] - pos[f0 * 3 + 1]) > 1e-3f ||
+                fabsf(pos[fj * 3 + 2] - pos[f0 * 3 + 2]) > 1e-3f) sm = 1;
+            if (g_mw_cap && g_mw_cap[fj] < cap) cap = g_mw_cap[fj];
+        }
+        for (k = i; k < j; k++) {
+            if (sm) seam[g_mw_order[k]] = 1;
+            if (g_mw_cap) g_mw_cap[first + g_mw_order[k]] = cap;
+        }
+        if (j - i < 2) continue;
+        l = sqrtf(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+        if (l < 1e-6f) continue;
+        for (k = i; k < j; k++) {
+            float *q = g_mw_n_src + (first + g_mw_order[k]) * 3;
+            q[0] = sum[0] / l; q[1] = sum[1] / l; q[2] = sum[2] / l;
+        }
+    }
+}
+
 static void weld_model(const float *pos, float *nb, uint32_t first, uint32_t end)
 {
     static uint8_t *seam;
-    uint32_t n = end - first, i, j, k;
+    uint32_t n = end - first, i;
     if (!g_mw_order) {
         g_mw_order = (uint32_t *)malloc(sizeof(uint32_t) * MAX_MODEL_VERTS);
         g_mw_key = (int32_t *)malloc(sizeof(int32_t) * 3 * MAX_MODEL_VERTS);
@@ -3753,44 +3801,11 @@ static void weld_model(const float *pos, float *nb, uint32_t first, uint32_t end
         mw_encode(nb, first, n, NULL);
         return;
     }
-    for (i = 0; i < n; i++) {
-        g_mw_order[i] = i;
-        for (k = 0; k < 3; k++) g_mw_key[i * 3 + k] = (int32_t)floorf(pos[(first + i) * 3 + k] * 8.0f + 0.5f);
-    }
-    memcpy(g_mw_n, g_mw_n_src + first * 3, n * 12);
     memset(seam, 0, n);
-    qsort(g_mw_order, n, sizeof(uint32_t), mw_cmp);
-    for (i = 0; i < n; i = j) {
-        float sum[3] = { 0, 0, 0 }, l, cap = 1e30f;
-        int sm = 0;
-        uint32_t f0 = first + g_mw_order[i];
-        for (j = i; j < n && !mw_cmp(&g_mw_order[i], &g_mw_order[j]); j++) {
-            /* each distinct normal once (a vertex repeats once per triangle that uses it) */
-            const float *q = g_mw_n + g_mw_order[j] * 3;
-            uint32_t fj = first + g_mw_order[j];
-            int dup = 0;
-            for (k = i; k < j && !dup; k++) {
-                const float *r2 = g_mw_n + g_mw_order[k] * 3;
-                dup = fabsf(r2[0] - q[0]) < 1e-4f && fabsf(r2[1] - q[1]) < 1e-4f && fabsf(r2[2] - q[2]) < 1e-4f;
-            }
-            if (!dup) { sum[0] += q[0]; sum[1] += q[1]; sum[2] += q[2]; }
-            if (g_mw_uv_src && g_mw_tex_src &&
-                (g_mw_tex_src[fj] != g_mw_tex_src[f0] || fabsf(g_mw_uv_src[fj * 2] - g_mw_uv_src[f0 * 2]) > 1e-4f ||
-                 fabsf(g_mw_uv_src[fj * 2 + 1] - g_mw_uv_src[f0 * 2 + 1]) > 1e-4f)) sm = 1;
-            if (g_mw_cap && g_mw_cap[fj] < cap) cap = g_mw_cap[fj];
-        }
-        for (k = i; k < j; k++) {
-            seam[g_mw_order[k]] = (uint8_t)sm;
-            if (g_mw_cap) g_mw_cap[first + g_mw_order[k]] = cap;
-        }
-        if (j - i < 2) continue;
-        l = sqrtf(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
-        if (l < 1e-6f) continue;
-        for (k = i; k < j; k++) {
-            float *q = g_mw_n_src + (first + g_mw_order[k]) * 3;
-            q[0] = sum[0] / l; q[1] = sum[1] / l; q[2] = sum[2] / l;
-        }
-    }
+    /* twice, the second grid shifted half a cell: two positions a hair apart can straddle a cell edge in
+       one grid but not in both */
+    weld_pass(pos, first, n, 0.5f, seam);
+    weld_pass(pos, first, n, 0.0f, seam);
     mw_encode(nb, first, n, seam);
 }
 
