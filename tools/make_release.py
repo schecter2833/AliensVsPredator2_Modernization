@@ -198,7 +198,7 @@ def main():
             sys.exit('%s does not look like this project\'s texture tool' % a.textures)
         files.append(('avp2m_textures.exe', tx))
         ours.add('avp2m_textures.exe')
-        for bat in ('UPSCALE_TEXTURES.bat', 'PACK_TEXTURES.bat', 'MAKE_HEIGHT_MAPS.bat'):
+        for bat in ('UPSCALE_TEXTURES.bat', 'PACK_TEXTURES.bat', 'MAKE_HEIGHT_MAPS.bat', 'UPSCALE_MENUS.bat'):
             files.append((bat, open(os.path.join(ROOT, 'tools', 'textures', bat), 'rb').read()))
         files.append(('THIRD_PARTY_LICENSES_TEXTURES.txt', crlf(
             'avp2m_textures.exe embeds stb_dxt (Rich Geldreich, Fabian Giesen; public domain / MIT, see the stb\n'

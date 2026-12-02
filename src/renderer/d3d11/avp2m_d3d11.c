@@ -81,6 +81,9 @@ typedef struct Surface {
     uint32_t tex_key;             /* key the texture was built with           */
     int dirty;
     uint32_t opt_key;             /* key from OptimizeSurface                 */
+    uint32_t tex_w, tex_h;        /* size of tex (an upscaled replacement can be larger than w x h) */
+    uint64_t hash;                /* of the pixels last uploaded (surface replacements) */
+    int changes;                  /* uploads with new contents; past a few the surface is live, not art */
     struct Surface *next, *prev;
 } Surface;
 
@@ -1531,14 +1534,146 @@ static void flush_hud(void)
 /* ------------------------------------------------------------------ */
 /* Surfaces                                                             */
 /* ------------------------------------------------------------------ */
+/* Menu art, upscaled (cvar avp2m_surfmods, default 1). The engine hands us menus, fonts and other 2D art
+   as bare pixel surfaces with no file name, so they are known by their contents: a hash of the pixels.
+   mods\surfaces\<hash>.png (any larger size, e.g. a 4x Real-ESRGAN upscale) replaces the surface; the
+   transparency still comes from the original pixels and the colour key, scaled up. With
+   avp2m_surfdump 1 every surface seen is written to mods\surfaces\_dump\<hash>.png for upscaling
+   (UPSCALE_MENUS.bat). Surfaces whose contents keep changing (live text) are left alone. */
+static int g_surf_mods = -1, g_surf_dump;
+static uint32_t g_surf_dumped, g_surf_replaced;
+
+static uint64_t surface_hash(const Surface *s)
+{
+    uint64_t h = 1469598103934665603ull;
+    uint32_t x, y;
+    h = (h ^ s->w) * 1099511628211ull;
+    h = (h ^ s->h) * 1099511628211ull;
+    for (y = 0; y < s->h; y++) {
+        const uint32_t *row = (const uint32_t *)(s->pixels + (size_t)y * s->pitch);
+        for (x = 0; x < s->w; x++) h = (h ^ (row[x] & 0x00FFFFFFu)) * 1099511628211ull;
+    }
+    return h;
+}
+
+/* The replacement for these contents, as a texture with the key's transparency; NULL if none */
+static ID3D11Texture2D *surface_replacement(Surface *s, uint32_t key, uint32_t *ow, uint32_t *oh)
+{
+    char name[64];
+    TexModImage img;
+    ID3D11Texture2D *t = NULL;
+    D3D11_TEXTURE2D_DESC td;
+    uint32_t X, Y, W, H, keyrgb = key & 0x00FFFFFFu;
+    int use_key = (key != COLORKEY_NONE);
+    uint8_t *p;
+    if (s->w * s->h < 256) return NULL;
+    _snprintf(name, sizeof name, "..\\surfaces\\%08lx%08lx.png", (unsigned long)(s->hash >> 32), (unsigned long)s->hash);
+    name[sizeof name - 1] = 0;
+    if (!avp2m_texmod_load(name, &img)) return NULL;
+    if (img.dxgi != 87 || img.w < s->w || img.h < s->h) { avp2m_texmod_free(&img); return NULL; }
+    W = img.w; H = img.h; p = img.pix[0];
+    for (Y = 0; Y < H; Y++) {
+        /* the colour key's mask, scaled up bilinearly and sharpened back to an edge */
+        float fy = ((float)Y + 0.5f) * (float)s->h / (float)H - 0.5f;
+        int y0 = (int)floorf(fy), y1;
+        float wy = fy - (float)y0;
+        if (y0 < 0) { y0 = 0; wy = 0; }
+        y1 = y0 + 1 < (int)s->h ? y0 + 1 : y0;
+        for (X = 0; X < W; X++) {
+            uint8_t *q = p + ((size_t)Y * W + X) * 4;
+            if (use_key) {
+                float fx = ((float)X + 0.5f) * (float)s->w / (float)W - 0.5f, m, a;
+                int x0 = (int)floorf(fx), x1;
+                float wx = fx - (float)x0;
+                const uint32_t *r0, *r1;
+                if (x0 < 0) { x0 = 0; wx = 0; }
+                x1 = x0 + 1 < (int)s->w ? x0 + 1 : x0;
+                r0 = (const uint32_t *)(s->pixels + (size_t)y0 * s->pitch);
+                r1 = (const uint32_t *)(s->pixels + (size_t)y1 * s->pitch);
+                m = (1 - wy) * ((1 - wx) * ((r0[x0] & 0xFFFFFFu) != keyrgb) + wx * ((r0[x1] & 0xFFFFFFu) != keyrgb)) +
+                    wy * ((1 - wx) * ((r1[x0] & 0xFFFFFFu) != keyrgb) + wx * ((r1[x1] & 0xFFFFFFu) != keyrgb));
+                a = (m - 0.5f) * 3.0f + 0.5f;
+                q[3] = (uint8_t)(a <= 0 ? 0 : a >= 1 ? 255 : a * 255.0f + 0.5f);
+            } else q[3] = 255;
+        }
+    }
+    memset(&td, 0, sizeof td);
+    td.Width = W; td.Height = H; td.MipLevels = 0; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+    if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &t))) t = NULL;
+    else ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)t, 0, NULL, p, W * 4, 0);
+    avp2m_texmod_free(&img);
+    if (t) {
+        *ow = W; *oh = H;
+        if (g_surf_replaced++ < 40)
+            rlog("menu art: surface %lux%lu %08lx%08lx replaced by %lux%lu", (unsigned long)s->w, (unsigned long)s->h,
+                 (unsigned long)(s->hash >> 32), (unsigned long)s->hash, (unsigned long)W, (unsigned long)H);
+    }
+    return t;
+}
+
+static void surface_dump(const Surface *s)
+{
+    char path[MAX_PATH * 2];
+    const char *root = avp2m_texmods_root();
+    uint8_t *tmp;
+    uint32_t y;
+    if (!root || s->w * s->h < 256 || g_surf_dumped >= 5000) return;
+    _snprintf(path, sizeof path, "%s..\\surfaces", root); path[sizeof path - 1] = 0;
+    CreateDirectoryA(path, NULL);
+    _snprintf(path, sizeof path, "%s..\\surfaces\\_dump", root); path[sizeof path - 1] = 0;
+    CreateDirectoryA(path, NULL);
+    _snprintf(path, sizeof path, "%s..\\surfaces\\_dump\\%08lx%08lx.png", root, (unsigned long)(s->hash >> 32), (unsigned long)s->hash);
+    path[sizeof path - 1] = 0;
+    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) return;
+    tmp = (uint8_t *)malloc((size_t)s->w * s->h * 4);
+    if (!tmp) return;
+    for (y = 0; y < s->h; y++) memcpy(tmp + (size_t)y * s->w * 4, s->pixels + (size_t)y * s->pitch, (size_t)s->w * 4);
+    if (avp2m_texmod_save_png(path, tmp, s->w, s->h)) {
+        if (g_surf_dumped++ < 5) rlog("menu art: dumping surfaces to %s..\\surfaces\\_dump (avp2m_surfdump)", root);
+    }
+    free(tmp);
+}
+
 static int upload_surface(Surface *s, uint32_t key)
 {
     D3D11_TEXTURE2D_DESC td;
     D3D11_SUBRESOURCE_DATA init;
     uint32_t *tmp, *dst;
     const uint8_t *row;
-    uint32_t x, y, keyrgb = key & 0x00FFFFFFu;
+    uint32_t x, y, keyrgb = key & 0x00FFFFFFu, rw = 0, rh = 0;
     int use_key = (key != COLORKEY_NONE);
+    ID3D11Texture2D *rep = NULL;
+
+    if (g_surf_mods < 0) { g_surf_mods = cvar_int("avp2m_surfmods", 1); g_surf_dump = cvar_int("avp2m_surfdump", 0); }
+    if ((g_surf_mods || g_surf_dump) && s->changes < 4 && avp2m_texmods_present()) {
+        uint64_t h = surface_hash(s);
+        if (h != s->hash) { if (s->hash) s->changes++; s->hash = h; }
+        if (s->changes < 4) {
+            if (g_surf_mods) rep = surface_replacement(s, key, &rw, &rh);
+            if (!rep && g_surf_dump) surface_dump(s);
+        }
+    }
+    if (rep) {
+        ID3D11ShaderResourceView *v = NULL;
+        if (FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)rep, NULL, &v))) {
+            ID3D11Texture2D_Release(rep);
+        } else {
+            ID3D11DeviceContext_GenerateMips(g_ctx, v);
+            SAFE_RELEASE(s->srv, ID3D11ShaderResourceView);
+            SAFE_RELEASE(s->tex, ID3D11Texture2D);
+            s->tex = rep; s->srv = v; s->tex_w = rw; s->tex_h = rh;
+            s->tex_key = key;
+            s->dirty = 0;
+            return 1;
+        }
+    }
+    if (s->tex && (s->tex_w != s->w || s->tex_h != s->h)) {   /* was a replacement: back to the surface's own size */
+        SAFE_RELEASE(s->srv, ID3D11ShaderResourceView);
+        SAFE_RELEASE(s->tex, ID3D11Texture2D);
+    }
 
     tmp = (uint32_t *)malloc((size_t)s->w * s->h * 4);
     if (!tmp) return 0;
@@ -1573,6 +1708,7 @@ static int upload_surface(Surface *s, uint32_t key)
             free(tmp);
             return 0;
         }
+        s->tex_w = s->w; s->tex_h = s->h;
     }
     free(tmp);
     s->tex_key = key;
@@ -8037,6 +8173,10 @@ __declspec(dllexport) RenderMode *__cdecl GetSupportedModes(void)
     }
     if (f) IDXGIFactory_Release(f);
     for (i = 0; i < (int)(sizeof classic / sizeof classic[0]); i++) add_mode(&head, classic[i][0], classic[i][1], desc);
+    /* and the mode the game runs in now, even if this display doesn't list it (set up on another monitor,
+       or a remote session at a smaller size): the Graphics menu looks the current mode up in this list and
+       crashed in cshell.dll when it wasn't there */
+    if (g_w >= 640 && g_h >= 480) add_mode(&head, g_w, g_h, desc);
     return head;
 }
 

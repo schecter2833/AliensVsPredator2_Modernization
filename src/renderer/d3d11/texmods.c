@@ -235,3 +235,43 @@ void avp2m_texmod_free(TexModImage *img)
     else for (i = 0; i < TEXMOD_MAX_MIPS; i++) free(img->pix[i]);
     memset(img, 0, sizeof *img);
 }
+
+/* Write a 24-bit PNG (from BGRA pixels, alpha dropped) with WIC; path absolute. For dumping the game's
+   2D surfaces (menus) so they can be upscaled. */
+int avp2m_texmod_save_png(const char *path, const uint8_t *bgra, uint32_t w, uint32_t h)
+{
+    static const GUID fmt_png = { 0x1b7cfaf4, 0x713f, 0x473c, { 0xbb, 0xcd, 0x61, 0x37, 0x42, 0x5f, 0xae, 0xaf } };
+    static const GUID fmt_bgr24 = { 0x6fddc324, 0x4e03, 0x4bfe, { 0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0c } };
+    WCHAR wpath[MAX_PATH * 2];
+    IWICStream *st = NULL;
+    IWICBitmapEncoder *enc = NULL;
+    IWICBitmapFrameEncode *fr = NULL;
+    WICPixelFormatGUID pf;
+    uint8_t *rgb = NULL;
+    uint32_t i, n = w * h;
+    int ok = 0;
+    if (!ready() || !path || !bgra || !w || !h) return 0;
+    if (!MultiByteToWideChar(CP_ACP, 0, path, -1, wpath, MAX_PATH * 2)) return 0;
+    rgb = (uint8_t *)malloc((size_t)n * 3);
+    if (!rgb) return 0;
+    for (i = 0; i < n; i++) { rgb[i * 3] = bgra[i * 4]; rgb[i * 3 + 1] = bgra[i * 4 + 1]; rgb[i * 3 + 2] = bgra[i * 4 + 2]; }
+    if (FAILED(IWICImagingFactory_CreateStream(g_wic, &st))) goto done;
+    if (FAILED(IWICStream_InitializeFromFilename(st, wpath, GENERIC_WRITE))) goto done;
+    if (FAILED(IWICImagingFactory_CreateEncoder(g_wic, &fmt_png, NULL, &enc))) goto done;
+    if (FAILED(IWICBitmapEncoder_Initialize(enc, (IStream *)st, WICBitmapEncoderNoCache))) goto done;
+    if (FAILED(IWICBitmapEncoder_CreateNewFrame(enc, &fr, NULL))) goto done;
+    if (FAILED(IWICBitmapFrameEncode_Initialize(fr, NULL))) goto done;
+    if (FAILED(IWICBitmapFrameEncode_SetSize(fr, w, h))) goto done;
+    pf = fmt_bgr24;
+    if (FAILED(IWICBitmapFrameEncode_SetPixelFormat(fr, &pf)) || memcmp(&pf, &fmt_bgr24, sizeof pf)) goto done;
+    if (FAILED(IWICBitmapFrameEncode_WritePixels(fr, h, w * 3, n * 3, rgb))) goto done;
+    if (FAILED(IWICBitmapFrameEncode_Commit(fr))) goto done;
+    if (FAILED(IWICBitmapEncoder_Commit(enc))) goto done;
+    ok = 1;
+done:
+    if (fr) IWICBitmapFrameEncode_Release(fr);
+    if (enc) IWICBitmapEncoder_Release(enc);
+    if (st) IWICStream_Release(st);
+    free(rgb);
+    return ok;
+}

@@ -21,4 +21,7 @@ void avp2m_texmod_free(TexModImage *img);
 /* a normal map from the picture's brightness; k scales the slopes */
 int avp2m_texmod_normalmap(const TexModImage *src, TexModImage *out, float k);
 
+/* a 24-bit PNG from BGRA pixels (alpha dropped); path absolute */
+int avp2m_texmod_save_png(const char *path, const uint8_t *bgra, uint32_t w, uint32_t h);
+
 #endif
