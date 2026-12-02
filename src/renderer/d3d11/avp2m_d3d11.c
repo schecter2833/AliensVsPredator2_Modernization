@@ -6831,12 +6831,12 @@ static void present_frame(void)
     flush_batch();
     ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &none);
 
-    {   /* avp2m_normalskey (virtual-key code, default 191: the "/ ?" key on US keyboards; 0 disables) turns the
+    {   /* avp2m_normalskey (virtual-key code, default 35: End; 0 disables) turns the
            normal maps off and on, to compare */
         static int nkey = -1, nheld;
         static DWORD lastn;
         DWORD now = GetTickCount();
-        if (nkey < 0 || now - lastn > 2000) { nkey = cvar_int("avp2m_normalskey", 191); lastn = now; }
+        if (nkey < 0 || now - lastn > 2000) { nkey = cvar_int("avp2m_normalskey", 35); lastn = now; }
         if (nkey > 0 && nkey < 256 && g_hwnd && GetForegroundWindow() == g_hwnd && (GetAsyncKeyState(nkey) & 0x8000)) {
             if (!nheld) { nheld = 1; g_normals_off = !g_normals_off; rlog("normal maps %s (avp2m_normalskey)", g_normals_off ? "off" : "on"); }
         } else nheld = 0;
