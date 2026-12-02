@@ -389,6 +389,15 @@ static ID3D11Buffer *g_spr_vb, *g_spr_cvb;
 #define MAX_MODEL_VERTS (3 * 120000)
 static ID3D11Buffer *g_mdl_vb, *g_mdl_cvb;
 static ID3D11InputLayout  *g_layout3d;
+static ID3D11InputLayout  *g_layout_pn;          /* model smoothing: g_layout3d plus a NORMAL stream */
+static ID3D11VertexShader *g_vs_pn;
+static ID3D11HullShader   *g_hs_pn;
+static ID3D11DomainShader *g_ds_pn;
+static ID3D11Buffer       *g_cbpn;               /* b4: pnp, pcam */
+static ID3D11Buffer       *g_mdl_nvb;            /* model normals (welded by position), 12 bytes a vertex */
+static D3D_FEATURE_LEVEL   g_fl;
+static int g_smooth = 100;                       /* cvar avp2m_smooth: model smoothing strength in percent, 0 off */
+static int g_smooth_off;                         /* toggled with avp2m_smoothkey (default Home) */
 static ID3D11Buffer       *g_cb3d, *g_cbdl;
 static ID3D11Buffer       *g_cbml;   /* b3: a model's main light direction for its normal maps (w: how much of its light has a direction) */
 static ID3D11Texture2D    *g_depth_tex;
@@ -425,6 +434,47 @@ static int cvar_int(const char *name, int def)
 /* ------------------------------------------------------------------ */
 /* Shaders                                                              */
 /* ------------------------------------------------------------------ */
+/* Model smoothing (avp2m_smooth): PN triangles (Vlachos et al. 2001) on character pieces. The GPU subdivides each
+   triangle and bends the new points along a cubic patch built from the corners' positions and their real,
+   position-welded normals (a third vertex stream), so silhouettes round off. Each edge's curve depends only on
+   that edge's two ends, which is what keeps neighbouring patches together; edges whose ends' normals differ a
+   lot (hard edges) are bent less. Subdivision follows the edge's size on screen. */
+static const char k_hlsl_pn[] =
+    "cbuffer C : register(b0) { float4x4 vp; float4 lmscale; };\n"
+    "cbuffer W : register(b1) { float4 w0, w1, w2, wt, wf; };\n"
+    "cbuffer PN : register(b4) { float4 pnp; float4 pcam; };\n"   /* x strength, y max factor, z density; pcam camera */
+    "struct VI { float3 p : POSITION; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 n : NORMAL; };\n"
+    "struct CP { float3 wp : WPOS; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 n : NORMAL; };\n"
+    "struct VO { float4 p : SV_Position; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 wp : TEXCOORD2; };\n"
+    "CP vs_pn(VI i) { CP o; float4 p = float4(i.p, 1);\n"
+    "  o.wp = float3(dot(w0, p), dot(w1, p), dot(w2, p));\n"
+    "  float3 n = float3(dot(w0.xyz, i.n), dot(w1.xyz, i.n), dot(w2.xyz, i.n)); o.n = dot(n, n) > 1e-12 ? normalize(n) : float3(0, 0, 0);\n"
+    "  o.uv = i.uv; o.luv = i.luv; o.c = i.c; return o; }\n"
+    "struct PC { float e[3] : SV_TessFactor; float ins : SV_InsideTessFactor;\n"
+    "  float3 b210 : B210; float3 b120 : B120; float3 b021 : B021; float3 b012 : B012; float3 b102 : B102; float3 b201 : B201; float3 b111 : B111; };\n"
+    /* the inner control point of edge i->j, near i; bent less as the two normals part (hard edges), none without normals */
+    "float3 ecp(float3 pi, float3 pj, float3 ni, float3 nj) { float k = pnp.x * smoothstep(0.25, 0.8, dot(ni, nj));\n"
+    "  return (2 * pi + pj - k * dot(pj - pi, ni) * ni) / 3; }\n"
+    "float efac(float3 a, float3 b) { float3 m = (a + b) * 0.5; float d = max(length(m - pcam.xyz), 1);\n"
+    "  return clamp(length(b - a) / d * pnp.z, 1, pnp.y); }\n"
+    "PC pcf(InputPatch<CP, 3> ip) { PC o; float3 p1 = ip[0].wp, p2 = ip[1].wp, p3 = ip[2].wp, n1 = ip[0].n, n2 = ip[1].n, n3 = ip[2].n;\n"
+    "  o.e[0] = efac(p2, p3); o.e[1] = efac(p3, p1); o.e[2] = efac(p1, p2); o.ins = max(o.e[0], max(o.e[1], o.e[2]));\n"
+    "  o.b210 = ecp(p1, p2, n1, n2); o.b120 = ecp(p2, p1, n2, n1); o.b021 = ecp(p2, p3, n2, n3);\n"
+    "  o.b012 = ecp(p3, p2, n3, n2); o.b102 = ecp(p3, p1, n3, n1); o.b201 = ecp(p1, p3, n1, n3);\n"
+    "  float3 e = (o.b210 + o.b120 + o.b021 + o.b012 + o.b102 + o.b201) / 6, v = (p1 + p2 + p3) / 3; o.b111 = e + (e - v) / 2;\n"
+    "  return o; }\n"
+    "[domain(\"tri\")] [partitioning(\"fractional_odd\")] [outputtopology(\"triangle_cw\")] [outputcontrolpoints(3)]\n"
+    "[patchconstantfunc(\"pcf\")] [maxtessfactor(16.0)]\n"
+    "CP hs_pn(InputPatch<CP, 3> ip, uint id : SV_OutputControlPointID) { return ip[id]; }\n"
+    "[domain(\"tri\")] VO ds_pn(PC pc, float3 bc : SV_DomainLocation, const OutputPatch<CP, 3> cp) {\n"
+    "  float w = bc.x, u = bc.y, v = bc.z; VO o;\n"
+    "  float3 p = cp[0].wp * w * w * w + cp[1].wp * u * u * u + cp[2].wp * v * v * v\n"
+    "    + pc.b210 * 3 * w * w * u + pc.b120 * 3 * w * u * u + pc.b201 * 3 * w * w * v\n"
+    "    + pc.b021 * 3 * u * u * v + pc.b102 * 3 * w * v * v + pc.b012 * 3 * u * v * v + pc.b111 * 6 * w * u * v;\n"
+    "  o.wp = p; o.p = mul(float4(p, 1), vp);\n"
+    "  o.uv = cp[0].uv * w + cp[1].uv * u + cp[2].uv * v; o.luv = cp[0].luv * w + cp[1].luv * u + cp[2].luv * v;\n"
+    "  o.c = cp[0].c * w + cp[1].c * u + cp[2].c * v; return o; }\n";
+
 static const char k_hlsl3d[] =
     "cbuffer C : register(b0) { float4x4 vp; float4 lmscale; };\n"
     "Texture2D t : register(t0); Texture2D lm : register(t1); Texture2D nm : register(t2);\n"
@@ -698,6 +748,35 @@ static int create_shaders(void)
         if (SUCCEEDED(hr)) hr = ID3D11Device_CreateInputLayout(g_dev, il3, 4, ID3D10Blob_GetBufferPointer(vsb), ID3D10Blob_GetBufferSize(vsb), &g_layout3d);
         ID3D10Blob_Release(vsb);
         ID3D10Blob_Release(psb);
+        if (SUCCEEDED(hr) && g_fl >= D3D_FEATURE_LEVEL_11_0) {   /* model smoothing needs hull and domain shaders */
+            D3D11_INPUT_ELEMENT_DESC ilp[5] = {
+                { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,  D3D11_INPUT_PER_VERTEX_DATA, 0 },
+                { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+                { "TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT,    0, 20, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+                { "COLOR",    0, DXGI_FORMAT_R8G8B8A8_UNORM,  1, 0,  D3D11_INPUT_PER_VERTEX_DATA, 0 },
+                { "NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT, 2, 0,  D3D11_INPUT_PER_VERTEX_DATA, 0 },
+            };
+            ID3DBlob *pv = NULL, *ph = NULL, *pd = NULL;
+            HRESULT h2 = compile(k_hlsl_pn, sizeof(k_hlsl_pn) - 1, "avp2mpn", NULL, NULL, "vs_pn", "vs_5_0", 0, 0, &pv, &err);
+            if (SUCCEEDED(h2)) h2 = compile(k_hlsl_pn, sizeof(k_hlsl_pn) - 1, "avp2mpn", NULL, NULL, "hs_pn", "hs_5_0", 0, 0, &ph, &err);
+            if (SUCCEEDED(h2)) h2 = compile(k_hlsl_pn, sizeof(k_hlsl_pn) - 1, "avp2mpn", NULL, NULL, "ds_pn", "ds_5_0", 0, 0, &pd, &err);
+            if (SUCCEEDED(h2)) h2 = ID3D11Device_CreateVertexShader(g_dev, ID3D10Blob_GetBufferPointer(pv), ID3D10Blob_GetBufferSize(pv), NULL, &g_vs_pn);
+            if (SUCCEEDED(h2)) h2 = ID3D11Device_CreateHullShader(g_dev, ID3D10Blob_GetBufferPointer(ph), ID3D10Blob_GetBufferSize(ph), NULL, &g_hs_pn);
+            if (SUCCEEDED(h2)) h2 = ID3D11Device_CreateDomainShader(g_dev, ID3D10Blob_GetBufferPointer(pd), ID3D10Blob_GetBufferSize(pd), NULL, &g_ds_pn);
+            if (SUCCEEDED(h2)) h2 = ID3D11Device_CreateInputLayout(g_dev, ilp, 5, ID3D10Blob_GetBufferPointer(pv), ID3D10Blob_GetBufferSize(pv), &g_layout_pn);
+            if (FAILED(h2)) {
+                rlog("model smoothing shaders failed (%08lX): %s", (unsigned long)h2, err ? (char *)ID3D10Blob_GetBufferPointer(err) : "?");
+                if (g_vs_pn) { ID3D11VertexShader_Release(g_vs_pn); g_vs_pn = NULL; }
+                if (g_hs_pn) { ID3D11HullShader_Release(g_hs_pn); g_hs_pn = NULL; }
+                if (g_ds_pn) { ID3D11DomainShader_Release(g_ds_pn); g_ds_pn = NULL; }
+                if (g_layout_pn) { ID3D11InputLayout_Release(g_layout_pn); g_layout_pn = NULL; }
+            } else {
+                rlog("model smoothing ready (PN triangles, avp2m_smooth)");
+            }
+            if (pv) ID3D10Blob_Release(pv);
+            if (ph) ID3D10Blob_Release(ph);
+            if (pd) ID3D10Blob_Release(pd);
+        }
     }
     return SUCCEEDED(hr);
 }
@@ -773,6 +852,12 @@ static int create_objects(void)
     if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_mdl_vb))) return 0;
     bd.ByteWidth = 4 * MAX_MODEL_VERTS;
     if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_mdl_cvb))) return 0;
+    bd.ByteWidth = 12 * MAX_MODEL_VERTS;
+    ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_mdl_nvb);
+    bd.ByteWidth = 32;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cbpn);
+    bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
     {
         D3D11_DEPTH_STENCIL_DESC dd;
         memset(&dd, 0, sizeof dd);
@@ -1061,6 +1146,12 @@ static void release_device(void)
     SAFE_RELEASE(g_spr_cvb, ID3D11Buffer);
     SAFE_RELEASE(g_mdl_vb, ID3D11Buffer);
     SAFE_RELEASE(g_mdl_cvb, ID3D11Buffer);
+    SAFE_RELEASE(g_mdl_nvb, ID3D11Buffer);
+    SAFE_RELEASE(g_cbpn, ID3D11Buffer);
+    SAFE_RELEASE(g_layout_pn, ID3D11InputLayout);
+    SAFE_RELEASE(g_vs_pn, ID3D11VertexShader);
+    SAFE_RELEASE(g_hs_pn, ID3D11HullShader);
+    SAFE_RELEASE(g_ds_pn, ID3D11DomainShader);
     SAFE_RELEASE(g_ds_test, ID3D11DepthStencilState);
     SAFE_RELEASE(g_vs3d, ID3D11VertexShader);
     SAFE_RELEASE(g_rt_srv, ID3D11ShaderResourceView);
@@ -3259,7 +3350,7 @@ static uint32_t g_nvis_objs, g_nvis_seen;
  *   triangle +0x00 u16 indices[3], +0x08 uv[3] (float pairs) */
 typedef const float *(__fastcall *PFN_NodeXforms)(void *self, void *edx);
 /* blend: 0 solid, 1 alpha (object alpha < 255), 2 additive (flags2 0x04) */
-typedef struct MdlDraw { RTexture *tex; RTexture *env; UINT first, count; int blend; int cull; float ld[5]; } MdlDraw;
+typedef struct MdlDraw { RTexture *tex; RTexture *env; UINT first, count; int blend; int cull; int pn; float ld[5]; } MdlDraw;
 static float g_ml_cam[4];   /* camera position for the sheen, set with each scene */
 static float g_ml_cr[4], g_ml_cu[4];   /* camera right and up, for the models' packed normals */
 static int g_gloss = 100;   /* cvar avp2m_gloss: wet sheen strength in percent, 0 off */
@@ -3476,6 +3567,66 @@ static void run_model_hook(uint8_t *o, float *add, float *col)
     }
 }
 
+/* Weld model normals by position: a model's seams (the back of a head, where the texture wraps) duplicate
+   vertices, each with only its own side's normal; averaged per position, both copies agree, so the smoothed
+   surfaces meet and the normal-mapped shading has no seam either. */
+static const int32_t *g_weld_keys;
+static int weld_cmp(const void *a, const void *b)
+{
+    const int32_t *ka = g_weld_keys + *(const uint16_t *)a * 3, *kb = g_weld_keys + *(const uint16_t *)b * 3;
+    if (ka[0] != kb[0]) return ka[0] < kb[0] ? -1 : 1;
+    if (ka[1] != kb[1]) return ka[1] < kb[1] ? -1 : 1;
+    if (ka[2] != kb[2]) return ka[2] < kb[2] ? -1 : 1;
+    return 0;
+}
+
+static void weld_normals(const float *pos, float *nrm, uint32_t n)
+{
+    static int32_t keys[4096 * 3];
+    static uint16_t order[4096];
+    uint32_t i, j, k;
+    if (n > 4096) n = 4096;
+    for (i = 0; i < n; i++) {
+        for (k = 0; k < 3; k++) keys[i * 3 + k] = (int32_t)floorf(pos[i * 3 + k] * 8.0f + 0.5f);
+        order[i] = (uint16_t)i;
+    }
+    g_weld_keys = keys;
+    qsort(order, n, sizeof order[0], weld_cmp);
+    for (i = 0; i < n; i = j) {
+        float sum[3] = { 0, 0, 0 }, l;
+        for (j = i; j < n && !weld_cmp(&order[i], &order[j]); j++)
+            for (k = 0; k < 3; k++) sum[k] += nrm[order[j] * 3 + k];
+        if (j - i < 2) continue;
+        l = sqrtf(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+        if (l < 1e-6f) continue;
+        for (k = i; k < j; k++) { nrm[order[k] * 3] = sum[0] / l; nrm[order[k] * 3 + 1] = sum[1] / l; nrm[order[k] * 3 + 2] = sum[2] / l; }
+    }
+}
+
+/* Switch model draws between the plain pipeline and the smoothing one (avp2m_smooth). */
+static void set_pn(int on)
+{
+    if (on) {
+        ID3D11Buffer *nvb = g_mdl_nvb;
+        UINT st = 12, off = 0;
+        ID3D11DeviceContext_IASetPrimitiveTopology(g_ctx, D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
+        ID3D11DeviceContext_IASetInputLayout(g_ctx, g_layout_pn);
+        ID3D11DeviceContext_IASetVertexBuffers(g_ctx, 2, 1, &nvb, &st, &off);
+        ID3D11DeviceContext_VSSetShader(g_ctx, g_vs_pn, NULL, 0);
+        ID3D11DeviceContext_HSSetShader(g_ctx, g_hs_pn, NULL, 0);
+        ID3D11DeviceContext_DSSetShader(g_ctx, g_ds_pn, NULL, 0);
+        ID3D11DeviceContext_HSSetConstantBuffers(g_ctx, 4, 1, &g_cbpn);
+        ID3D11DeviceContext_DSSetConstantBuffers(g_ctx, 0, 1, &g_cb3d);
+        ID3D11DeviceContext_DSSetConstantBuffers(g_ctx, 4, 1, &g_cbpn);
+    } else {
+        ID3D11DeviceContext_IASetPrimitiveTopology(g_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ID3D11DeviceContext_IASetInputLayout(g_ctx, g_layout3d);
+        ID3D11DeviceContext_VSSetShader(g_ctx, g_vs3d, NULL, 0);
+        ID3D11DeviceContext_HSSetShader(g_ctx, NULL, NULL, 0);
+        ID3D11DeviceContext_DSSetShader(g_ctx, NULL, NULL, 0);
+    }
+}
+
 static void draw_models(const float *campos, const float *cr, const float *cu, const float *cf)
 {
     memcpy(g_ml_cr, cr, 12); memcpy(g_ml_cu, cu, 12);
@@ -3493,7 +3644,9 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
     static MdlDraw list[1024];
     static float skinned[4096 * 3];
     static float envuv[4096 * 2];
-    static float vnrm[4096 * 2];   /* each vertex's smooth normal, octahedron-encoded, for normal maps */
+    static float vnrm[4096 * 2];   /* each vertex's smooth normal (camera right/up parts), for normal maps */
+    static float wnrm[4096 * 3];   /* each vertex's world normal, welded by position */
+    float *nb = NULL;
     static uint32_t light[4096];
     D3D11_MAPPED_SUBRESOURCE mv, mc;
     WVertex *vv;
@@ -3510,6 +3663,10 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
     }
     vv = (WVertex *)mv.pData;
     cc = (uint32_t *)mc.pData;
+    if (g_mdl_nvb && g_hs_pn && g_smooth > 0 && !g_smooth_off) {
+        D3D11_MAPPED_SUBRESOURCE mn;
+        if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_mdl_nvb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mn))) nb = (float *)mn.pData;
+    }
     for (i = 0; i < g_nvis_objs; i++) {
         uint8_t *o = g_vis_objs[i];
         const uint8_t *m, *pieces;
@@ -3805,10 +3962,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                        seen faces the camera, so the third part follows and the two blend cleanly across a triangle
                        (a world-space packing jumped between vertices and made the shading swim) */
                     float ln = sqrtf(n2[0] * n2[0] + n2[1] * n2[1] + n2[2] * n2[2]) + 1e-9f;
-                    if (vi < 4096) {
-                        vnrm[vi * 2] = (n2[0] * cr[0] + n2[1] * cr[1] + n2[2] * cr[2]) / ln;
-                        vnrm[vi * 2 + 1] = (n2[0] * cu[0] + n2[1] * cu[1] + n2[2] * cu[2]) / ln;
-                    }
+                    if (vi < 4096) { wnrm[vi * 3] = n2[0] / ln; wnrm[vi * 3 + 1] = n2[1] / ln; wnrm[vi * 3 + 2] = n2[2] / ln; }
                 }
                 if (penv) {   /* sphere map from the view-space normal */
                     float ln = sqrtf(n2[0] * n2[0] + n2[1] * n2[1] + n2[2] * n2[2]) + 1e-6f;
@@ -3980,6 +4134,14 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                             om[2] * (om[4] * om[9] - om[5] * om[8]);
                 pcull = det < 0 ? 2 : 1;
             }
+            {
+                uint32_t nn = nverts < 4096 ? nverts : 4096, q;
+                weld_normals(skinned, wnrm, nn);
+                for (q = 0; q < nn; q++) {
+                    vnrm[q * 2] = wnrm[q * 3] * cr[0] + wnrm[q * 3 + 1] * cr[1] + wnrm[q * 3 + 2] * cr[2];
+                    vnrm[q * 2 + 1] = wnrm[q * 3] * cu[0] + wnrm[q * 3 + 1] * cu[1] + wnrm[q * 3 + 2] * cu[2];
+                }
+            }
             {   /* the model's main light direction, for its normal maps: the lights that reach its centre,
                    weighted by brightness, and how much of its light that is (the rest is the ambient grid) */
                 float c3[3] = { om[3], om[7], om[11] }, dsum[3] = { 0, 0, 0 }, dl, amb;
@@ -4002,6 +4164,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                 list[nd].ld[3] = dl > 1e-6f ? dl / (dl + amb + 0.05f) : 0;
             }
             list[nd].ld[4] = penv ? 0.0f : 1.0f;
+            list[nd].pn = !penv && tex && tex->gmode > 0 && nb != NULL;   /* characters (skins with a sheen type) */
             list[nd].tex = tex;
             list[nd].env = penv;
             list[nd].cull = pcull;
@@ -4021,6 +4184,10 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                     else if (idx < 4096) { w->lu = vnrm[idx * 2]; w->lv = vnrm[idx * 2 + 1]; }
                     else w->lu = w->lv = 0;
                     w->rgba = 0;
+                    if (nb) {
+                        if (idx < 4096) memcpy(nb + nv_out * 3, wnrm + idx * 3, 12);
+                        else nb[nv_out * 3] = nb[nv_out * 3 + 1] = nb[nv_out * 3 + 2] = 0;
+                    }
                     /* solid pieces carry the texture's AlphaRef in vertex alpha (x 0.49, below the 0.5
                        that selects lightmapping in shade()); ps_ms cuts texels with alpha <= it */
                     /* 126: no alpha test. A texture whose alpha test would remove every texel (the guard's, Eisenberg's
@@ -4037,6 +4204,16 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
     }
     ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_mdl_vb, 0);
     ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_mdl_cvb, 0);
+    if (nb) ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_mdl_nvb, 0);
+    if (nb && g_cbpn) {
+        D3D11_MAPPED_SUBRESOURCE mp;
+        if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_cbpn, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            float *o = (float *)mp.pData;
+            o[0] = (float)g_smooth / 100.0f; o[1] = 8.0f; o[2] = 48.0f; o[3] = 0;
+            o[4] = campos[0]; o[5] = campos[1]; o[6] = campos[2]; o[7] = 0;
+            ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cbpn, 0);
+        }
+    }
     if (logged < 2) { rlog("models: %lu drawn, %lu pieces, %lu vertices", (unsigned long)nmodels, (unsigned long)nd, (unsigned long)nv_out); logged++; }
     if (world && nmodels && glog < 1) {
         rlog_dump("  rs+100", (const uint8_t *)g_rs + 0x100, 0x60);
@@ -4058,7 +4235,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
         ID3D11DeviceContext_RSSetState(g_ctx, g_rast);
     }
-    int envon = 0, rcull = 0;
+    int envon = 0, rcull = 0, pnon = 0;
     for (i = 0; i < nd; i++) {
         ID3D11ShaderResourceView *srv[3];
         if (list[i].blend) { ntrans++; continue; }
@@ -4075,8 +4252,11 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         }
         ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 3, srv);
         set_model_light(list[i].ld, list[i].tex);
+        if (list[i].pn != pnon) { pnon = list[i].pn; set_pn(pnon); }
+        if (pnon && rcull) { rcull = 0; ID3D11DeviceContext_RSSetState(g_ctx, g_rast); }   /* the patches' own winding: no culling */
         ID3D11DeviceContext_Draw(g_ctx, list[i].count, list[i].first);
     }
+    if (pnon) { pnon = 0; set_pn(0); }
     ID3D11DeviceContext_PSSetShader(g_ctx, g_ps3d, NULL, 0);
     if (rcull) ID3D11DeviceContext_RSSetState(g_ctx, g_rast);
     set_model_light(NULL, NULL);
@@ -5260,6 +5440,9 @@ static void render_world(const uint8_t *sd)
             float sc = (float)cvar_int("avp2m_lmscale", 100) / 100.0f;
             g_normals = cvar_int("avp2m_normals", 100);
             g_gloss = cvar_int("avp2m_gloss", 100);
+            g_smooth = cvar_int("avp2m_smooth", 100);
+            if (g_smooth < 0) g_smooth = 0;
+            if (g_smooth > 200) g_smooth = 200;
             if (g_gloss < 0) g_gloss = 0;
             if (g_normals < 0) g_normals = 0;
             if (g_normals > 400) g_normals = 400;
@@ -5936,6 +6119,7 @@ static int __cdecl r_init(RenderInit *init)
                                levels, 3, D3D11_SDK_VERSION, &g_dev, &got, &g_ctx);
     }
     if (FAILED(hr)) { rlog("ERROR: D3D11CreateDevice failed %08lX", (unsigned long)hr); return 1; }
+    g_fl = got;
     rlog("D3D11 device ready, feature level %lX", (unsigned long)got);
 
     if (!create_objects() || !create_swapchain() || !create_game_target()) {
@@ -6849,6 +7033,15 @@ static void present_frame(void)
         if (nkey > 0 && nkey < 256 && g_hwnd && GetForegroundWindow() == g_hwnd && (GetAsyncKeyState(nkey) & 0x8000)) {
             if (!nheld) { nheld = 1; g_normals_off = !g_normals_off; rlog("normal maps %s (avp2m_normalskey)", g_normals_off ? "off" : "on"); }
         } else nheld = 0;
+    }
+    {   /* avp2m_smoothkey (virtual-key code, default 36: Home; 0 disables) turns model smoothing off and on */
+        static int skey = -1, sheld;
+        static DWORD lasts;
+        DWORD now = GetTickCount();
+        if (skey < 0 || now - lasts > 2000) { skey = cvar_int("avp2m_smoothkey", 36); lasts = now; }
+        if (skey > 0 && skey < 256 && g_hwnd && GetForegroundWindow() == g_hwnd && (GetAsyncKeyState(skey) & 0x8000)) {
+            if (!sheld) { sheld = 1; g_smooth_off = !g_smooth_off; rlog("model smoothing %s (avp2m_smoothkey)", g_smooth_off ? "off" : "on"); }
+        } else sheld = 0;
     }
     {   /* Burst screenshots for bug reports: hold avp2m_burstkey (virtual-key code, default F11 = 122) while
            the game window has focus; saves the game image every avp2m_burstms (100) ms to avp2m_burst\\,
