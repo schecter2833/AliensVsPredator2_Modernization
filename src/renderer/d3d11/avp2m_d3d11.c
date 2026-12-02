@@ -141,7 +141,8 @@ static const char k_hlsl_tm[] =
     "VO vs(uint id : SV_VertexID) { VO o; float2 q = float2((id << 1) & 2, id & 2);\n"
     "  o.uv = q; o.p = float4(q * float2(2, -2) + float2(-1, 1), 0, 1); return o; }\n"
     "float3 aces(float3 x) { return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)); }\n"
-    "float4 ps(VO i) : SV_Target { float3 c = t.Sample(s, i.uv).rgb * p.x;\n"
+    /* pixel for pixel (the float target is the game target's size), so a scene in part of the screen maps right */
+    "float4 ps(VO i) : SV_Target { float3 c = t.Load(int3(i.p.xy, 0)).rgb * p.x;\n"
     /* the game's art is authored in display (gamma) space: tone map in linear, then back */
     "  float3 lin = pow(max(c, 0), 2.2);\n"
     "  float3 m = p.y > 1.5 ? lin / (1 + lin) * 1.25 : aces(lin * 0.8);\n"
@@ -406,6 +407,15 @@ static ID3D11Buffer       *g_cb3d, *g_cbdl;
 static ID3D11Buffer       *g_cbml;   /* b3: a model's main light direction for its normal maps (w: how much of its light has a direction) */
 static ID3D11Texture2D    *g_depth_tex;
 static ID3D11DepthStencilView *g_dsv;
+/* Menu page at screen resolution (cvar avp2m_menuss, default 1): the game draws menus as a 640x480 page in
+   the middle of the screen, which the menu zoom then stretched to the window, so the menu's 3D characters
+   were rendered at 640x480. While menus show, the game's targets are swapped for page-sized ones at the
+   window's scale and every viewport is mapped onto them (pg_map), so the page is drawn at full resolution. */
+typedef struct { ID3D11Texture2D *rt, *hdr, *depth; ID3D11RenderTargetView *rtv, *hrtv; ID3D11ShaderResourceView *srv, *hsrv; ID3D11DepthStencilView *dsv; } GameTargets;
+static GameTargets g_tg_main, g_tg_page;
+static int g_pg_on;                       /* this frame draws into the page targets */
+static float g_pg_k = 1, g_pg_x0, g_pg_y0; /* page scale, and the page's corner in game target pixels */
+static uint32_t g_pg_w, g_pg_h;
 static ID3D11DepthStencilState *g_ds_on, *g_ds_off;
 static ID3D11DepthStencilState *g_ds_st, *g_ds_portal2;   /* depth + stencil write (portals ref 1, level ref 0); portal depth reset */
 
@@ -1045,6 +1055,93 @@ static int create_game_target(void)
     return g_rt_rtv && g_rt_srv && g_dsv;
 }
 
+static void tg_get(GameTargets *t)
+{
+    t->rt = g_rt_tex; t->hdr = g_hdr_tex; t->depth = g_depth_tex; t->rtv = g_rt_rtv; t->hrtv = g_hdr_rtv;
+    t->srv = g_rt_srv; t->hsrv = g_hdr_srv; t->dsv = g_dsv;
+}
+
+static void tg_set(const GameTargets *t)
+{
+    g_rt_tex = t->rt; g_hdr_tex = t->hdr; g_depth_tex = t->depth; g_rt_rtv = t->rtv; g_hdr_rtv = t->hrtv;
+    g_rt_srv = t->srv; g_hdr_srv = t->hsrv; g_dsv = t->dsv;
+}
+
+static void tg_release(GameTargets *t)
+{
+    if (t->srv) ID3D11ShaderResourceView_Release(t->srv);
+    if (t->hsrv) ID3D11ShaderResourceView_Release(t->hsrv);
+    if (t->rtv) ID3D11RenderTargetView_Release(t->rtv);
+    if (t->hrtv) ID3D11RenderTargetView_Release(t->hrtv);
+    if (t->dsv) ID3D11DepthStencilView_Release(t->dsv);
+    if (t->rt) ID3D11Texture2D_Release(t->rt);
+    if (t->hdr) ID3D11Texture2D_Release(t->hdr);
+    if (t->depth) ID3D11Texture2D_Release(t->depth);
+    memset(t, 0, sizeof *t);
+}
+
+/* Switch between the game targets and the menu page targets (made on first use, remade if the scale
+   changes); 0 if the page can't be had. */
+static int pg_select(int on)
+{
+    if (!on) {
+        if (g_pg_on) { tg_set(&g_tg_main); g_pg_on = 0; }
+        return 1;
+    }
+    if (!g_pg_on) tg_get(&g_tg_main);
+    {
+        float sx = (float)g_bb_w / 640.0f, sy = (float)g_bb_h / 480.0f, k = sx < sy ? sx : sy;
+        uint32_t w = (uint32_t)(640.0f * k + 0.5f), h = (uint32_t)(480.0f * k + 0.5f);
+        if (!g_tg_page.rt || w != g_pg_w || h != g_pg_h) {
+            D3D11_TEXTURE2D_DESC td;
+            tg_release(&g_tg_page);
+            memset(&td, 0, sizeof td);
+            td.Width = w; td.Height = h; td.MipLevels = td.ArraySize = 1; td.SampleDesc.Count = 1;
+            td.Usage = D3D11_USAGE_DEFAULT;
+            td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+            if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &g_tg_page.rt))) {
+                ID3D11Device_CreateRenderTargetView(g_dev, (ID3D11Resource *)g_tg_page.rt, NULL, &g_tg_page.rtv);
+                ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)g_tg_page.rt, NULL, &g_tg_page.srv);
+            }
+            if (g_tg_main.hdr) {
+                td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+                if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &g_tg_page.hdr))) {
+                    ID3D11Device_CreateRenderTargetView(g_dev, (ID3D11Resource *)g_tg_page.hdr, NULL, &g_tg_page.hrtv);
+                    ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)g_tg_page.hdr, NULL, &g_tg_page.hsrv);
+                }
+            }
+            td.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+            td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+            if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &g_tg_page.depth)))
+                ID3D11Device_CreateDepthStencilView(g_dev, (ID3D11Resource *)g_tg_page.depth, NULL, &g_tg_page.dsv);
+            if (!g_tg_page.rtv || !g_tg_page.srv || !g_tg_page.dsv) {
+                tg_release(&g_tg_page);
+                if (g_pg_on) { tg_set(&g_tg_main); g_pg_on = 0; }
+                return 0;
+            }
+            g_pg_w = w; g_pg_h = h;
+            rlog("menu page at screen resolution: %lux%lu (x%d.%02d)", (unsigned long)w, (unsigned long)h, (int)k, (int)(k * 100) % 100);
+        }
+        g_pg_k = k;
+    }
+    g_pg_x0 = (float)g_xoff + (float)((g_w - 640) / 2);
+    g_pg_y0 = (float)((g_h - 480) / 2);
+    tg_set(&g_tg_page);
+    g_pg_on = 1;
+    return 1;
+}
+
+/* A viewport in game target pixels, onto the page target */
+static void pg_map(D3D11_VIEWPORT *v)
+{
+    if (!g_pg_on) return;
+    v->TopLeftX = (v->TopLeftX - g_pg_x0) * g_pg_k;
+    v->TopLeftY = (v->TopLeftY - g_pg_y0) * g_pg_k;
+    v->Width *= g_pg_k;
+    v->Height *= g_pg_k;
+}
+
 static int create_backbuffer_view(void)
 {
     ID3D11Texture2D *bb = NULL;
@@ -1142,6 +1239,9 @@ static void release_all_textures(void);
 static void release_device(void)
 {
     int i;
+    pg_select(0);
+    tg_release(&g_tg_page);
+    g_pg_w = g_pg_h = 0;
     release_surface_textures();
     if (g_ctx) ID3D11DeviceContext_ClearState(g_ctx);
     SAFE_RELEASE(g_white_srv, ID3D11ShaderResourceView);
@@ -1276,6 +1376,10 @@ static void bind_pipeline_at(ID3D11RenderTargetView *rtv, float x, float w, floa
 {
     D3D11_VIEWPORT vp = { x, 0, w, h, 0, 1 };
     UINT stride = sizeof(Vertex), offset = 0;
+    if (g_pg_on && (rtv == g_rt_rtv || rtv == g_hdr_rtv)) {
+        pg_map(&vp);
+        if (samp == g_samp_point) samp = g_samp_linear;   /* the page's 2D art scaled up, smooth as the zoom was */
+    }
     ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, &rtv, NULL);
     ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_off, 0);
     ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &vp);
@@ -5799,7 +5903,11 @@ static void render_world(const uint8_t *sd)
     }
     ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_on, 0);
     ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
-    ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &vp);
+    {
+        D3D11_VIEWPORT vr = vp;
+        pg_map(&vr);
+        ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &vr);
+    }
     ID3D11DeviceContext_RSSetState(g_ctx, g_rast);
     ID3D11DeviceContext_IASetInputLayout(g_ctx, g_layout3d);
     ID3D11DeviceContext_IASetPrimitiveTopology(g_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -7217,9 +7325,12 @@ static void present_frame(void)
         g_disp_s = s;
         bind_pipeline(g_bb_rtv, (float)g_bb_w, (float)g_bb_h, g_samp_linear);
         ID3D11DeviceContext_ClearRenderTargetView(g_ctx, g_bb_rtv, black);
-        push_quad(g_rt_srv, OPT2D_SOLID, x0, y0, x0 + dw, y0 + dh,
-                  ((float)g_xoff + mx) / (float)g_tw, my / (float)g_h,
-                  ((float)g_xoff + mx + 640.0f) / (float)g_tw, (my + 480.0f) / (float)g_h, 0xFFFFFFFFu);
+        if (g_pg_on)   /* the page drawn at this scale already */
+            push_quad(g_rt_srv, OPT2D_SOLID, x0, y0, x0 + dw, y0 + dh, 0, 0, 1, 1, 0xFFFFFFFFu);
+        else
+            push_quad(g_rt_srv, OPT2D_SOLID, x0, y0, x0 + dw, y0 + dh,
+                      ((float)g_xoff + mx) / (float)g_tw, my / (float)g_h,
+                      ((float)g_xoff + mx + 640.0f) / (float)g_tw, (my + 480.0f) / (float)g_h, 0xFFFFFFFFu);
     } else {
     /* Scale the game image to the window, preserving aspect ratio. */
     sx = (float)g_bb_w / (float)g_tw;
@@ -7251,10 +7362,18 @@ static void present_frame(void)
         }
     }
     }
-    g_level_frame = 0;
-    g_splash_frame = 0;
-    flush_batch();
-    ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &none);
+    {   /* next frame on the menu page at screen resolution while menus show (avp2m_menuss, read every 2 s) */
+        static DWORD ml;
+        static int mss = -1;
+        DWORD nowm = GetTickCount();
+        int menu = g_menu_zoom && !g_level_frame && !g_splash_frame && g_w >= 960 && g_h >= 720;
+        if (mss < 0 || nowm - ml > 2000) { mss = cvar_int("avp2m_menuss", 1); ml = nowm; }
+        g_level_frame = 0;
+        g_splash_frame = 0;
+        flush_batch();
+        ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &none);
+        pg_select(menu && mss && g_bb_h >= 600);
+    }
 
     {   /* avp2m_normalskey (virtual-key code, default 35: End; 0 disables) turns the
            normal maps off and on, to compare */
@@ -7739,6 +7858,22 @@ static void __cdecl r_delete_context(void *ctx)
  * rectangle of the game target into CPU memory and upload it on unlock. */
 static D3D11_BOX g_scr_box;
 static int g_scr_locked;
+
+/* Leave the menu page mid-frame for code that needs the game target itself (the engine reading the
+   screen, a screenshot): the page so far is scaled back into its place on the game target, and the rest
+   of the frame draws there. */
+static void pg_leave(void)
+{
+    if (!g_pg_on) return;
+    flush_batch();
+    pg_select(0);
+    bind_pipeline_at(g_rt_rtv, 0, (float)g_tw, (float)g_h, g_samp_linear);
+    push_quad(g_tg_page.srv, OPT2D_SOLID, g_pg_x0, g_pg_y0, g_pg_x0 + 640.0f, g_pg_y0 + 480.0f, 0, 0, 1, 1, 0xFFFFFFFFu);
+    flush_batch();
+    g_batch_srv = NULL;
+    begin_game_pass();
+}
+
 static int __cdecl r_lock_screen(int l, int t, int r, int b, void **pixels, long *pitch)
 {
     D3D11_MAPPED_SUBRESOURCE map;
@@ -7746,6 +7881,7 @@ static int __cdecl r_lock_screen(int l, int t, int r, int b, void **pixels, long
     static int slog;
     if (g_scr_locked || !g_dev || !g_rt_tex) return 0;
     flush_hud();
+    pg_leave();
     if (l < 0) l = 0;
     if (t < 0) t = 0;
     if (r > (int)g_w) r = (int)g_w;
@@ -7803,7 +7939,9 @@ static void __cdecl r_unlock_screen(void)
 static int  __cdecl r_warp_to_screen(void *req)              { (void)req; return 0; }
 static void __cdecl r_make_screenshot(const char *file)
 {
-    int ok = file && save_texture_bmp(g_rt_tex, file);
+    int ok;
+    pg_leave();
+    ok = file && save_texture_bmp(g_rt_tex, file);
     rlog("MakeScreenShot(%s): %s", file ? file : "?", ok ? "written" : "failed");
 }
 static void __cdecl r_read_console_variables(void)           { }
