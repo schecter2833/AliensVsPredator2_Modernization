@@ -8,7 +8,8 @@ place, colour and brightness:
      centre are measured;
   3. out = the picture with the stars feathered back to the background, plus every star drawn as a
      small gaussian core (and a faint halo for bright ones).
-Usage: python sharpen_stars.py <in.png> <out.png> [threshold 0-255, default 20] [core size, default 1] [upscale factor, default 4]
+Usage: python sharpen_stars.py <in.png> <out.png> [threshold 0-255, default 20] [core size, default 1] [upscale factor, default 4] [wrap 1/0, default 1]
+With wrap 0 (one face of a sky box) stars near the edges are left as they are, so the faces still meet.
 The output keeps the input's size and alpha.
 """
 import sys
@@ -48,6 +49,7 @@ def main():
     rgb, alpha = a[..., :3], a[..., 3]
     h, w = rgb.shape[:2]
     s = int(sys.argv[5]) if len(sys.argv) > 5 else 4   # texels per original texel: the upscale factor
+    wrap = (int(sys.argv[6]) if len(sys.argv) > 6 else 1) != 0
     lum = rgb @ np.array([0.299, 0.587, 0.114], np.float32)
 
     # 1. background: stars opened away, smoothed
@@ -65,7 +67,16 @@ def main():
     dd = np.sqrt(yy * yy + xx * xx)
     ring = (dd >= 2.5 * s) & (dd <= 3 * s)
     stars = []
-    for y, x in zip(ys, xs):
+    # crowded clusters stay as painted: a peak with several others close by is part of one
+    pts = np.stack([ys, xs], 1).astype(np.float32)
+    crowd = np.zeros(len(pts), int)
+    for k in range(len(pts)):
+        dk = np.abs(pts - pts[k])
+        if wrap: dk = np.minimum(dk, np.array([h, w], np.float32) - dk)
+        crowd[k] = int(((dk[:, 0] ** 2 + dk[:, 1] ** 2) < (6 * s) ** 2).sum()) - 1
+    for k, (y, x) in enumerate(zip(ys, xs)):
+        if crowd[k] >= 3: continue
+        if not wrap and (y < 7 * s or x < 7 * s or y >= h - 7 * s or x >= w - 7 * s): continue   # near a face's edge
         iy = (y + yy) % h; ix = (x + xx) % w
         e = ex[iy, ix]
         if e[ring].mean() > 0.4 * exs[y, x]: continue        # not compact: nebula, not a star
@@ -73,6 +84,12 @@ def main():
         tot = cw.sum()
         if tot <= 0: continue
         cy = y + (cw * yy).sum() / tot; cx = x + (cw * xx).sum() / tot
+        # a streak (a meteor's trail, a line in the art) isn't a star: its light is long, not round
+        my, mx = (cw * yy).sum() / tot, (cw * xx).sum() / tot
+        syy = (cw * (yy - my) ** 2).sum() / tot; sxx = (cw * (xx - mx) ** 2).sum() / tot; sxy = (cw * (yy - my) * (xx - mx)).sum() / tot
+        tr, det = syy + sxx, syy * sxx - sxy * sxy
+        l1 = tr / 2 + np.sqrt(max(tr * tr / 4 - det, 0)); l2 = max(tr / 2 - np.sqrt(max(tr * tr / 4 - det, 0)), 1e-6)
+        if l1 / l2 > 2.0: continue
         col = (E[iy, ix] * (dd <= 2 * s)[..., None]).reshape(-1, 3).sum(0)
         stars.append((cy, cx, tot / (s * s), rgb[y, x].max(), col / max(col.max(), 1e-6)))
 
