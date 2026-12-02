@@ -520,7 +520,10 @@ static const char k_hlsl3d[] =
     "float3 mN(VO i) { float3 g = gN(i.wp); if (msp.w < 0.5) return g;\n"
     "  float3 za = normalize(cross(mcr.xyz, mcu.xyz)); if (dot(za, mcam.xyz - i.wp) < 0) za = -za;\n"
     "  float3 n = normalize(i.luv.x * mcr.xyz + i.luv.y * mcu.xyz + sqrt(saturate(1 - dot(i.luv, i.luv))) * za);\n"
-    "  return dot(n, g) < 0 ? -n : n; }\n"
+    "  if (dot(g, mcam.xyz - i.wp) < 0) g = -g;\n"
+    /* a smooth normal turned away from the visible side is mirrored back across the surface: continuous at
+       the edge, so no triangle-shaped dark patches where it crosses over (a sign flip there jumped) */
+    "  float d = dot(n, g); return d < 0 ? normalize(n - 2 * d * g) : n; }\n"
     "float metalof(float3 alb) { float mx = max(alb.r, max(alb.g, alb.b)), mn = min(alb.r, min(alb.g, alb.b));\n"
     "  return saturate(1 - (mx - mn) / max(mx, 0.05) * 3.5) * saturate((dot(alb, 0.333) - 0.18) * 4); }\n"
     /* metal (predator armour and mask, marine gear) gets a smoother surface than skin: a quarter of the relief;
@@ -549,7 +552,10 @@ static const char k_hlsl3d[] =
     "  float fv = (lml(luv + float2(0, e.y)) - lml(luv - float2(0, e.y))) / (2 * e.y);\n"
     "  return fu * sgrad(N, wp, ddx(luv.x), ddy(luv.x)) + fv * sgrad(N, wp, ddx(luv.y), ddy(luv.y)); }\n"
     "float bumpg(float3 N, float3 Nb, float3 g, float lum) { if (lmscale.w <= 0) return 1;\n"
-    "  if (mld.w > 0.001) { float3 L = mld.xyz; return clamp(lerp(saturate(dot(Nb, N) * 1.15), saturate(dot(Nb, L)) / max(dot(N, L), 0.2), mld.w), 0, 2); }\n"
+    "  if (mld.w > 0.001) { float3 L = mld.xyz;\n"
+    /* relative to the unbumped surface, with an ambient share: where the surface faces away from the light
+       both are near 0, and the plain ratio went black over the vertex light the engine already gave it */
+    "    return clamp(lerp(saturate(dot(Nb, N) * 1.15), (saturate(dot(Nb, L)) + 0.35) / (saturate(dot(N, L)) + 0.35), mld.w), 0, 2); }\n"
     "  float gl = length(g); float tilt = saturate(gl / max(lum, 0.02) * 48);\n"
     "  float3 L = normalize(N + (gl > 1e-7 ? g / gl * tilt * 1.5 : float3(0, 0, 0)));\n"
     "  return clamp(saturate(dot(Nb, L)) / max(dot(N, L), 0.25), 0, 2); }\n"
@@ -3617,6 +3623,61 @@ static void weld_normals(const float *pos, float *nrm, uint32_t n)
     }
 }
 
+/* Weld the smoothing normals across a whole model once all its pieces are written: a character's face and
+   head (and other parts) are separate pieces, each with only its own normals, so where they meet the smoothed
+   patches bent apart (the marines' faces split down the middle). Same position, one normal, across pieces. */
+static uint32_t *g_mw_order, g_mw_last;
+static float *g_mw_pos_src, *g_mw_n_src;   /* this frame's model positions and normals, CPU side */
+static int32_t *g_mw_key;    /* CPU copies: the vertex and normal buffers are write-only (slow to read back) */
+static float *g_mw_n;
+static int mw_cmp(const void *a, const void *b)
+{
+    const int32_t *ka = g_mw_key + *(const uint32_t *)a * 3, *kb = g_mw_key + *(const uint32_t *)b * 3;
+    if (ka[0] != kb[0]) return ka[0] < kb[0] ? -1 : 1;
+    if (ka[1] != kb[1]) return ka[1] < kb[1] ? -1 : 1;
+    if (ka[2] != kb[2]) return ka[2] < kb[2] ? -1 : 1;
+    return 0;
+}
+/* pos: the model's positions as written (CPU side), nb: the mapped normal buffer, range [first, end) */
+static void weld_model(const float *pos, float *nb, uint32_t first, uint32_t end)
+{
+    uint32_t n = end - first, i, j, k;
+    if (n < 2) { memcpy(nb + first * 3, g_mw_n_src + first * 3, n * 12); return; }
+    if (!g_mw_order) {
+        g_mw_order = (uint32_t *)malloc(sizeof(uint32_t) * MAX_MODEL_VERTS);
+        g_mw_key = (int32_t *)malloc(sizeof(int32_t) * 3 * MAX_MODEL_VERTS);
+        g_mw_n = (float *)malloc(sizeof(float) * 3 * MAX_MODEL_VERTS);
+    }
+    if (!g_mw_order || !g_mw_key || !g_mw_n) { memcpy(nb + first * 3, g_mw_n_src + first * 3, n * 12); return; }
+    for (i = 0; i < n; i++) {
+        g_mw_order[i] = i;
+        for (k = 0; k < 3; k++) g_mw_key[i * 3 + k] = (int32_t)floorf(pos[(first + i) * 3 + k] * 8.0f + 0.5f);
+    }
+    memcpy(g_mw_n, g_mw_n_src + first * 3, n * 12);
+    qsort(g_mw_order, n, sizeof(uint32_t), mw_cmp);
+    for (i = 0; i < n; i = j) {
+        float sum[3] = { 0, 0, 0 }, l;
+        for (j = i; j < n && !mw_cmp(&g_mw_order[i], &g_mw_order[j]); j++) {
+            /* each distinct normal once (a vertex repeats once per triangle that uses it) */
+            const float *q = g_mw_n + g_mw_order[j] * 3;
+            int dup = 0;
+            for (k = i; k < j && !dup; k++) {
+                const float *r2 = g_mw_n + g_mw_order[k] * 3;
+                dup = fabsf(r2[0] - q[0]) < 1e-4f && fabsf(r2[1] - q[1]) < 1e-4f && fabsf(r2[2] - q[2]) < 1e-4f;
+            }
+            if (!dup) { sum[0] += q[0]; sum[1] += q[1]; sum[2] += q[2]; }
+        }
+        if (j - i < 2) continue;
+        l = sqrtf(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+        if (l < 1e-6f) continue;
+        for (k = i; k < j; k++) {
+            float *q = g_mw_n_src + (first + g_mw_order[k]) * 3;
+            q[0] = sum[0] / l; q[1] = sum[1] / l; q[2] = sum[2] / l;
+        }
+    }
+    memcpy(nb + first * 3, g_mw_n_src + first * 3, n * 12);
+}
+
 /* Switch model draws between the plain pipeline and the smoothing one (avp2m_smooth). */
 static void set_pn(int on)
 {
@@ -3679,13 +3740,20 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
     cc = (uint32_t *)mc.pData;
     if (g_mdl_nvb && g_hs_pn && g_smooth > 0 && !g_smooth_off) {
         D3D11_MAPPED_SUBRESOURCE mn;
-        if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_mdl_nvb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mn))) nb = (float *)mn.pData;
+        if (!g_mw_pos_src) {
+            g_mw_pos_src = (float *)malloc(sizeof(float) * 3 * MAX_MODEL_VERTS);
+            g_mw_n_src = (float *)malloc(sizeof(float) * 3 * MAX_MODEL_VERTS);
+        }
+        if (g_mw_pos_src && g_mw_n_src &&
+            SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_mdl_nvb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mn))) nb = (float *)mn.pData;
     }
     for (i = 0; i < g_nvis_objs; i++) {
         uint8_t *o = g_vis_objs[i];
         const uint8_t *m, *pieces;
         const float *nodes;
         uint32_t nnodes, npieces, pi, hidden;
+        if (nb && i && nv_out > g_mw_last) weld_model(g_mw_pos_src, nb, g_mw_last, nv_out);   /* the previous model's pieces */
+        g_mw_last = nv_out;
         float om[12];
         if (g_burst_dump && readable(o, 0x200) && o[OBJ_TYPE] == 1) {
             const uint8_t *mm = obj_model(o);
@@ -4199,8 +4267,10 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                     else w->lu = w->lv = 0;
                     w->rgba = 0;
                     if (nb) {
-                        if (idx < 4096) memcpy(nb + nv_out * 3, wnrm + idx * 3, 12);
-                        else nb[nv_out * 3] = nb[nv_out * 3 + 1] = nb[nv_out * 3 + 2] = 0;
+                        float *cn = g_mw_n_src + nv_out * 3, *cp = g_mw_pos_src + nv_out * 3;
+                        if (idx < 4096) memcpy(cn, wnrm + idx * 3, 12);
+                        else cn[0] = cn[1] = cn[2] = 0;
+                        cp[0] = w->x; cp[1] = w->y; cp[2] = w->z;
                     }
                     /* solid pieces carry the texture's AlphaRef in vertex alpha (x 0.49, below the 0.5
                        that selects lightmapping in shade()); ps_ms cuts texels with alpha <= it */
@@ -4216,6 +4286,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             nd++;
         }
     }
+    if (nb && nv_out > g_mw_last) weld_model(g_mw_pos_src, nb, g_mw_last, nv_out);   /* the last model's pieces */
     ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_mdl_vb, 0);
     ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_mdl_cvb, 0);
     if (nb) ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_mdl_nvb, 0);
