@@ -469,7 +469,7 @@ static const char k_hlsl3d[] =
     "  return saturate(1 - (mx - mn) / max(mx, 0.05) * 3.5) * saturate((dot(alb, 0.333) - 0.18) * 4); }\n"
     /* metal (predator armour and mask, marine gear) gets a smoother surface than skin: a quarter of the relief;
        aliens 1.75 times as much as other surfaces */
-    "float bumpk(float3 alb) { return (msp.z > 1.5 ? 1 - 0.75 * metalof(alb) : (msp.z > 0.5 ? 1.75 : 1)) * (mcam.w > 0 ? mcam.w : 1); }\n"
+    "float bumpk(float3 alb) { return (msp.z > 2.5 ? 1.75 : msp.z > 1.5 ? 1 - 0.75 * metalof(alb) : (msp.z > 0.5 ? 1.75 : 1)) * (mcam.w > 0 ? mcam.w : 1); }\n"
     "float3 bumpNk(float3 N, float3 wp, float2 uv, float k) { if (lmscale.w <= 0) return N;\n"
     "  float2 mxy = nm.Sample(s, uv).xy * 2 - 1; float3 m = float3(mxy * lmscale.w * k, sqrt(saturate(1 - dot(mxy, mxy))));\n"
     "  float3 dp1 = ddx(wp), dp2 = ddy(wp); float2 du1 = ddx(uv), du2 = ddy(uv);\n"
@@ -530,6 +530,11 @@ static const char k_hlsl3d[] =
        along the ridges instead of one broad plastic shine or sparkle; little sheen with no real light */
     "  if (msp.z < 1.5) { float nh2 = saturate(dot(normalize(Nb + mN0), H));\n"
     "    return (pow(nh2, msp.y * 1.5) * (mld.w > 0.001 ? 1.3 : 0.2) + fr * 0.18) * msp.x * dot(tint, 0.333); }\n"
+    /* 3: predaliens, dark carapace (dome, plates, tail) wet and glossy as the aliens, pale skin a soft satin */
+    "  if (msp.z > 2.5) { float nh2 = saturate(dot(normalize(Nb + mN0), H)); float dk = saturate((0.32 - dot(alb, 0.333)) * 5);\n"
+    "    float wet = pow(nh2, msp.y * 1.5) * (mld.w > 0.001 ? 1.3 : 0.2) + fr * 0.18;\n"
+    "    float sat = pow(nh, 14) * (mld.w > 0.001 ? 0.5 : 0.1) + fr * 0.12;\n"
+    "    return lerp(sat, wet, dk) * msp.x * dot(tint, 0.333); }\n"
     "  float mx = max(alb.r, max(alb.g, alb.b)), mn = min(alb.r, min(alb.g, alb.b)), lu = dot(alb, 0.333);\n"
     "  float metal = metalof(alb);\n"
     "  float3 m = pow(nh, 72) * dl * 2.2 * lerp(float3(1, 1, 1), alb / max(lu, 0.05), 0.6) + fr * 0.25;\n"
@@ -1466,6 +1471,10 @@ static void set_gloss(RTexture *rt)
     up[i] = 0;
     if (!strstr(up, "SKINS\\")) return;
     if (strstr(up, "EGG")) { rt->relief = 0.3f; return; }   /* the eggs: smooth, leathery */
+    if (strstr(up, "PREDALIEN") || strstr(up, "PREDBRSTR")) {   /* checked before ALIEN and PRED */
+        rt->gloss = 1.35f; rt->gpow = 48; rt->gmode = 3;
+        return;
+    }
     if (strstr(up, "ALIEN") || strstr(up, "DRONE") || strstr(up, "RUNNER") || strstr(up, "PRAETORIAN") || strstr(up, "QUEEN") ||
         strstr(up, "EMPERESS") || strstr(up, "HUGGER") || strstr(up, "BRSTR") || strstr(up, "WARRIOR")) {
         rt->gloss = 1.35f; rt->gpow = 48; rt->gmode = 1;
