@@ -466,8 +466,8 @@ static const char k_hlsl3d[] =
     "float metalof(float3 alb) { float mx = max(alb.r, max(alb.g, alb.b)), mn = min(alb.r, min(alb.g, alb.b));\n"
     "  return saturate(1 - (mx - mn) / max(mx, 0.05) * 3.5) * saturate((dot(alb, 0.333) - 0.18) * 4); }\n"
     /* metal (predator armour and mask, marine gear) gets a smoother surface than skin: a quarter of the relief;
-       aliens half as much again as other surfaces */
-    "float bumpk(float3 alb) { return msp.z > 1.5 ? 1 - 0.75 * metalof(alb) : (msp.z > 0.5 ? 1.5 : 1); }\n"
+       aliens 1.75 times as much as other surfaces */
+    "float bumpk(float3 alb) { return msp.z > 1.5 ? 1 - 0.75 * metalof(alb) : (msp.z > 0.5 ? 1.75 : 1); }\n"
     "float3 bumpNk(float3 N, float3 wp, float2 uv, float k) { if (lmscale.w <= 0) return N;\n"
     "  float2 mxy = nm.Sample(s, uv).xy * 2 - 1; float3 m = float3(mxy * lmscale.w * k, sqrt(saturate(1 - dot(mxy, mxy))));\n"
     "  float3 dp1 = ddx(wp), dp2 = ddy(wp); float2 du1 = ddx(uv), du2 = ddy(uv);\n"
