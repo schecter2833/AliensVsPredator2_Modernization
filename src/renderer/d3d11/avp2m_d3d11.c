@@ -426,7 +426,7 @@ static int cvar_int(const char *name, int def)
 static const char k_hlsl3d[] =
     "cbuffer C : register(b0) { float4x4 vp; float4 lmscale; };\n"
     "Texture2D t : register(t0); Texture2D lm : register(t1); Texture2D nm : register(t2);\n"
-    "cbuffer ML : register(b3) { float4 mld; float4 msp; float4 mcam; };\n"
+    "cbuffer ML : register(b3) { float4 mld; float4 msp; float4 mcam; float4 mcr; float4 mcu; };\n"
     "SamplerState s : register(s0); SamplerState sl : register(s1);\n"
     "struct VI { float3 p : POSITION; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; };\n"
     "struct VO { float4 p : SV_Position; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 wp : TEXCOORD2; };\n"
@@ -459,8 +459,10 @@ static const char k_hlsl3d[] =
     "float3 gN(float3 wp) { return normalize(cross(ddx(wp), ddy(wp))); }\n"
     /* models carry their smooth normal (octahedral) in the second coordinates: shading against it, not the
        flat triangle, keeps faces round; turned to face the same side as the triangle */
-    "float3 oct(float2 e) { float3 n = float3(e, 1 - abs(e.x) - abs(e.y)); if (n.z < 0) n.xy = (1 - abs(n.yx)) * sign(n.xy); return normalize(n); }\n"
-    "float3 mN(VO i) { float3 g = gN(i.wp); if (msp.w < 0.5) return g; float3 n = oct(i.luv); return dot(n, g) < 0 ? -n : n; }\n"
+    "float3 mN(VO i) { float3 g = gN(i.wp); if (msp.w < 0.5) return g;\n"
+    "  float3 za = normalize(cross(mcr.xyz, mcu.xyz)); if (dot(za, mcam.xyz - i.wp) < 0) za = -za;\n"
+    "  float3 n = normalize(i.luv.x * mcr.xyz + i.luv.y * mcu.xyz + sqrt(saturate(1 - dot(i.luv, i.luv))) * za);\n"
+    "  return dot(n, g) < 0 ? -n : n; }\n"
     "float metalof(float3 alb) { float mx = max(alb.r, max(alb.g, alb.b)), mn = min(alb.r, min(alb.g, alb.b));\n"
     "  return saturate(1 - (mx - mn) / max(mx, 0.05) * 3.5) * saturate((dot(alb, 0.333) - 0.18) * 4); }\n"
     /* metal (predator armour and mask, marine gear) gets a smoother surface than skin: a quarter of the relief */
@@ -749,7 +751,7 @@ static int create_objects(void)
     if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cbdl))) return 0;
     bd.ByteWidth = 16;
     ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cb_tm);
-    bd.ByteWidth = 48;   /* mld, msp, mcam */
+    bd.ByteWidth = 80;   /* mld, msp, mcam, camera right, camera up */
     ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cbml);
     memset(&bd, 0, sizeof bd);
     bd.ByteWidth = sizeof(WVertex) * 6 * MAX_SPRITES;
@@ -3246,6 +3248,7 @@ typedef const float *(__fastcall *PFN_NodeXforms)(void *self, void *edx);
 /* blend: 0 solid, 1 alpha (object alpha < 255), 2 additive (flags2 0x04) */
 typedef struct MdlDraw { RTexture *tex; RTexture *env; UINT first, count; int blend; int cull; float ld[5]; } MdlDraw;
 static float g_ml_cam[4];   /* camera position for the sheen, set with each scene */
+static float g_ml_cr[4], g_ml_cu[4];   /* camera right and up, for the models' packed normals */
 static int g_gloss = 100;   /* cvar avp2m_gloss: wet sheen strength in percent, 0 off */
 static int g_envmap = 1;   /* cvar avp2m_envmap: FLAG_ENVIRONMENTMAP models add their skin's linked environment texture */
 
@@ -3264,6 +3267,8 @@ static void set_model_light(const float *ld, const RTexture *tex)
         o[6] = tex ? tex->gmode : 0;
         o[7] = ld ? ld[4] : 0;   /* 1: the second texture coordinates carry the smooth normal */
         memcpy(o + 8, g_ml_cam, 16);
+        memcpy(o + 12, g_ml_cr, 16);
+        memcpy(o + 16, g_ml_cu, 16);
         ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cbml, 0);
     }
     ID3D11DeviceContext_PSSetConstantBuffers(g_ctx, 3, 1, &g_cbml);
@@ -3459,6 +3464,7 @@ static void run_model_hook(uint8_t *o, float *add, float *col)
 
 static void draw_models(const float *campos, const float *cr, const float *cu, const float *cf)
 {
+    memcpy(g_ml_cr, cr, 12); memcpy(g_ml_cu, cu, 12);
     const uint8_t *world = g_cur_ctx ? (const uint8_t *)g_cur_ctx->world : NULL;
     if (g_rs && readable((const uint8_t *)g_rs + 0x138, 0x18)) {
         const float *d = (const float *)((const uint8_t *)g_rs + 0x138), *c = d + 3;
@@ -3781,14 +3787,14 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                 xform34(om, acc, wp);
                 memcpy(skinned + vi * 3, wp, sizeof wp);
                 rot33(om, nrm, n2);
-                {   /* the smooth normal for the normal-mapped shading (octahedral encoding, world space) */
-                    float ax = fabsf(n2[0]), ay = fabsf(n2[1]), az = fabsf(n2[2]), sum = ax + ay + az + 1e-9f;
-                    float px = n2[0] / sum, py = n2[1] / sum;
-                    if (n2[2] < 0) {
-                        float qx = (1 - fabsf(py)) * (px >= 0 ? 1 : -1), qy = (1 - fabsf(px)) * (py >= 0 ? 1 : -1);
-                        px = qx; py = qy;
+                {   /* the smooth normal for the normal-mapped shading, as its camera right and up parts: what can be
+                       seen faces the camera, so the third part follows and the two blend cleanly across a triangle
+                       (a world-space packing jumped between vertices and made the shading swim) */
+                    float ln = sqrtf(n2[0] * n2[0] + n2[1] * n2[1] + n2[2] * n2[2]) + 1e-9f;
+                    if (vi < 4096) {
+                        vnrm[vi * 2] = (n2[0] * cr[0] + n2[1] * cr[1] + n2[2] * cr[2]) / ln;
+                        vnrm[vi * 2 + 1] = (n2[0] * cu[0] + n2[1] * cu[1] + n2[2] * cu[2]) / ln;
                     }
-                    if (vi < 4096) { vnrm[vi * 2] = px; vnrm[vi * 2 + 1] = py; }
                 }
                 if (penv) {   /* sphere map from the view-space normal */
                     float ln = sqrtf(n2[0] * n2[0] + n2[1] * n2[1] + n2[2] * n2[2]) + 1e-6f;
