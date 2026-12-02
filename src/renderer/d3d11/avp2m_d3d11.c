@@ -31,6 +31,7 @@
 #include "../../compat/browser_safety.h"
 #include "../../compat/unified_menu.h"
 #include "fsr.h"
+#include "texmods.h"
 #include <stddef.h>
 #include <string.h>
 #include <math.h>
@@ -1276,6 +1277,58 @@ static int readable(const void *p, UINT_PTR n)
 typedef void *(__cdecl *PFN_GetTexture)(void *shared, int *flag);
 typedef void (__cdecl *PFN_FreeTexture)(void *shared);
 
+static const char *tex_filename(const RTexture *t);
+
+/* A PNG under mods\textures\ with the texture's archive path replaces its picture (texmods.c). The game's
+   texture keeps deciding sizes, alpha settings and flags; only the image the GPU samples changes.
+   avp2m_texmods 0 turns it off (read when a texture is made: change it, then load a level). */
+static void replace_from_mods(RTexture *rt)
+{
+    static uint32_t nrep, nlog;
+    TexModImage img;
+    D3D11_TEXTURE2D_DESC desc;
+    D3D11_SUBRESOURCE_DATA init[TEXMOD_MAX_MIPS];
+    ID3D11Texture2D *tex = NULL;
+    ID3D11ShaderResourceView *srv = NULL;
+    const char *nm;
+    uint32_t i;
+    if (!avp2m_texmods_present() || !cvar_int("avp2m_texmods", 1)) return;
+    if (rt->dtxflags & 0x40) return;   /* the engine keeps and changes this one's data: leave it the game's size */
+    nm = tex_filename(rt);
+    if (!nm || !avp2m_texmod_load(nm, &img)) return;
+    memset(&desc, 0, sizeof desc);
+    desc.Width = img.w;
+    desc.Height = img.h;
+    desc.MipLevels = img.mips;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    for (i = 0; i < img.mips; i++) {
+        uint32_t mw = img.w >> i;
+        init[i].pSysMem = img.pix[i];
+        init[i].SysMemPitch = (mw ? mw : 1) * 4;
+        init[i].SysMemSlicePitch = 0;
+    }
+    if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &desc, init, &tex)) &&
+        SUCCEEDED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)tex, NULL, &srv))) {
+        if (rt->srv) ID3D11ShaderResourceView_Release(rt->srv);
+        if (rt->tex) ID3D11Texture2D_Release(rt->tex);
+        rt->tex = tex;
+        rt->srv = srv;
+        nrep++;
+        if (nlog < 5 || (nrep % 100) == 0) {
+            rlog("texture mods: %s replaced by a %lux%lu PNG (%lu so far, from %s)", nm, (unsigned long)img.w,
+                 (unsigned long)img.h, (unsigned long)nrep, avp2m_texmods_root());
+            nlog++;
+        }
+    } else if (tex) {
+        ID3D11Texture2D_Release(tex);
+    }
+    avp2m_texmod_free(&img);
+}
+
 static RTexture *create_texture(void *shared)
 {
     const uint8_t *td;
@@ -1513,6 +1566,7 @@ static RTexture *create_texture(void *shared)
         rt->cut50 = ntot ? (uint32_t)(nc50 * 100 / ntot) : 0;
     }
     rt->shared = shared;
+    replace_from_mods(rt);
     rt->next = g_textures;
     g_textures = rt;
     *(void **)((uint8_t *)shared + 0x0C) = rt;

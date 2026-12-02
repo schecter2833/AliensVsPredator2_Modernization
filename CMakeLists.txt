@@ -26,6 +26,7 @@ target_link_libraries(avp2m_trace PRIVATE user32 kernel32)
 add_library(avp2m_d3d11 SHARED
   src/renderer/d3d11/avp2m_d3d11.c
   src/renderer/d3d11/fsr.c
+  src/renderer/d3d11/texmods.c
   src/compat/game_fixes.c
   src/compat/timing_fixes.c
   src/compat/cursor_hooks.c
@@ -38,7 +39,7 @@ add_library(avp2m_d3d11 SHARED
   src/compat/unified_menu.c
   src/renderer/d3d11/avp2m_d3d11.def)
 set_target_properties(avp2m_d3d11 PROPERTIES PREFIX "" SUFFIX ".ren")
-target_link_libraries(avp2m_d3d11 PRIVATE d3d11 dxgi dxguid user32 kernel32)
+target_link_libraries(avp2m_d3d11 PRIVATE d3d11 dxgi dxguid user32 kernel32 ole32)
 
 # Tests: a fake stock renderer and a fake engine (run on Windows)
 add_library(fake_renderer SHARED tests/trace/fake_renderer.c)
