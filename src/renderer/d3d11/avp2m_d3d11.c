@@ -398,6 +398,8 @@ static ID3D11Buffer       *g_mdl_nvb;            /* model normals (welded by pos
 static D3D_FEATURE_LEVEL   g_fl;
 static int g_smooth = 100;                       /* cvar avp2m_smooth: model smoothing strength in percent, 0 off */
 static int g_smooth_off;                         /* toggled with avp2m_smoothkey (default Home) */
+static int g_displace = 100;                     /* cvar avp2m_displace: displacement on smoothed models, percent */
+static int g_displace_off;                       /* toggled with avp2m_displacekey (default Page Up) */
 static ID3D11Buffer       *g_cb3d, *g_cbdl;
 static ID3D11Buffer       *g_cbml;   /* b3: a model's main light direction for its normal maps (w: how much of its light has a direction) */
 static ID3D11Texture2D    *g_depth_tex;
@@ -442,7 +444,16 @@ static int cvar_int(const char *name, int def)
 static const char k_hlsl_pn[] =
     "cbuffer C : register(b0) { float4x4 vp; float4 lmscale; };\n"
     "cbuffer W : register(b1) { float4 w0, w1, w2, wt, wf; };\n"
-    "cbuffer PN : register(b4) { float4 pnp; float4 pcam; };\n"   /* x strength, y max factor, z density; pcam camera */
+    "cbuffer PN : register(b4) { float4 pnp; float4 pcam; };\n"   /* x strength, y max factor, z density, w displacement; pcam camera */
+    "cbuffer ML : register(b3) { float4 mld; float4 msp; float4 mcam; float4 mcr; float4 mcu; };\n"
+    "Texture2D t : register(t0); SamplerState s : register(s0);\n"
+    /* displacement (avp2m_displace): height guessed from the skin itself, its brightness against the area around
+       it (a fine mip against a coarser one), so no height maps are needed; bright stands out, dark sinks */
+    "float dheight(float2 uv) { uint w, h, nl; t.GetDimensions(0, w, h, nl); float L = max(log2(max(w, h) / 128.0), 0);\n"
+    "  float a = dot(t.SampleLevel(s, uv, L).rgb, 0.333), b = dot(t.SampleLevel(s, uv, L + 2.5).rgb, 0.333);\n"
+    "  return clamp((a - b) * 5, -1, 1); }\n"
+    /* world units at full height, by kind (msp.z): aliens most, predaliens, then predators and marines; eggs etc. by relief */
+    "float damp() { float g = msp.z; return pnp.w * (g > 2.5 ? 2.5 : g > 1.5 ? 1.0 : g > 0.5 ? 3.0 : 0) * (mcam.w > 0 ? mcam.w : 1); }\n"
     "struct VI { float3 p : POSITION; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 n : NORMAL; };\n"
     "struct CP { float3 wp : WPOS; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 n : NORMAL; };\n"
     "struct VO { float4 p : SV_Position; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 wp : TEXCOORD2; };\n"
@@ -479,7 +490,14 @@ static const char k_hlsl_pn[] =
     "    + pc.b021 * 3 * u * u * v + pc.b102 * 3 * w * v * v + pc.b012 * 3 * u * v * v + pc.b111 * 6 * w * u * v;\n"
     "  o.wp = p; o.p = mul(float4(p, 1), vp);\n"
     "  o.uv = cp[0].uv * w + cp[1].uv * u + cp[2].uv * v; o.luv = cp[0].luv * w + cp[1].luv * u + cp[2].luv * v;\n"
-    "  o.c = cp[0].c * w + cp[1].c * u + cp[2].c * v; return o; }\n";
+    "  o.c = cp[0].c * w + cp[1].c * u + cp[2].c * v;\n"
+    /* pushed along the smooth normal, none at the original triangle's edges (neighbours sample other texels at
+       seams; fading to the edge keeps the surface closed) and at most a sixth of the triangle's size (teeth) */
+    "  float A = damp(); if (A > 0) { float3 n = cp[0].n * w + cp[1].n * u + cp[2].n * v;\n"
+    "    float ln = dot(n, n); float sz = (length(cp[1].wp - cp[0].wp) + length(cp[2].wp - cp[1].wp) + length(cp[0].wp - cp[2].wp)) / 3;\n"
+    "    if (ln > 1e-8) { p += n * rsqrt(ln) * dheight(o.uv) * min(A, sz / 6) * smoothstep(0, 0.2, min(w, min(u, v)));\n"
+    "      o.wp = p; o.p = mul(float4(p, 1), vp); } }\n"
+    "  return o; }\n";
 
 static const char k_hlsl3d[] =
     "cbuffer C : register(b0) { float4x4 vp; float4 lmscale; };\n"
@@ -3693,6 +3711,8 @@ static void set_pn(int on)
         ID3D11DeviceContext_HSSetConstantBuffers(g_ctx, 4, 1, &g_cbpn);
         ID3D11DeviceContext_DSSetConstantBuffers(g_ctx, 0, 1, &g_cb3d);
         ID3D11DeviceContext_DSSetConstantBuffers(g_ctx, 4, 1, &g_cbpn);
+        ID3D11DeviceContext_DSSetConstantBuffers(g_ctx, 3, 1, &g_cbml);
+        ID3D11DeviceContext_DSSetSamplers(g_ctx, 0, 1, &g_samp_wrap);
     } else {
         ID3D11DeviceContext_IASetPrimitiveTopology(g_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ID3D11DeviceContext_IASetInputLayout(g_ctx, g_layout3d);
@@ -4294,7 +4314,8 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         D3D11_MAPPED_SUBRESOURCE mp;
         if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_cbpn, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
             float *o = (float *)mp.pData;
-            o[0] = (float)g_smooth / 100.0f; o[1] = 24.0f; o[2] = (float)cvar_int("avp2m_smoothdetail", 160); o[3] = 0;
+            o[0] = (float)g_smooth / 100.0f; o[1] = 24.0f; o[2] = (float)cvar_int("avp2m_smoothdetail", 160);
+            o[3] = g_displace_off ? 0 : (float)g_displace / 100.0f;
             o[4] = campos[0]; o[5] = campos[1]; o[6] = campos[2]; o[7] = 0;
             ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cbpn, 0);
         }
@@ -4338,6 +4359,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 3, srv);
         set_model_light(list[i].ld, list[i].tex);
         if (list[i].pn != pnon) { pnon = list[i].pn; set_pn(pnon); }
+        if (pnon) ID3D11DeviceContext_DSSetShaderResources(g_ctx, 0, 1, srv);
         ID3D11DeviceContext_Draw(g_ctx, list[i].count, list[i].first);
     }
     if (pnon) { pnon = 0; set_pn(0); }
@@ -5525,6 +5547,9 @@ static void render_world(const uint8_t *sd)
             g_normals = cvar_int("avp2m_normals", 100);
             g_gloss = cvar_int("avp2m_gloss", 100);
             g_smooth = cvar_int("avp2m_smooth", 100);
+            g_displace = cvar_int("avp2m_displace", 100);
+            if (g_displace < 0) g_displace = 0;
+            if (g_displace > 400) g_displace = 400;
             if (g_smooth < 0) g_smooth = 0;
             if (g_smooth > 200) g_smooth = 200;
             if (g_gloss < 0) g_gloss = 0;
@@ -7117,6 +7142,15 @@ static void present_frame(void)
         if (nkey > 0 && nkey < 256 && g_hwnd && GetForegroundWindow() == g_hwnd && (GetAsyncKeyState(nkey) & 0x8000)) {
             if (!nheld) { nheld = 1; g_normals_off = !g_normals_off; rlog("normal maps %s (avp2m_normalskey)", g_normals_off ? "off" : "on"); }
         } else nheld = 0;
+    }
+    {   /* avp2m_displacekey (virtual-key code, default 33: Page Up; 0 disables) turns displacement off and on */
+        static int dkey = -1, dheld;
+        static DWORD lastd;
+        DWORD now = GetTickCount();
+        if (dkey < 0 || now - lastd > 2000) { dkey = cvar_int("avp2m_displacekey", 33); lastd = now; }
+        if (dkey > 0 && dkey < 256 && g_hwnd && GetForegroundWindow() == g_hwnd && (GetAsyncKeyState(dkey) & 0x8000)) {
+            if (!dheld) { dheld = 1; g_displace_off = !g_displace_off; rlog("displacement %s (avp2m_displacekey)", g_displace_off ? "off" : "on"); }
+        } else dheld = 0;
     }
     {   /* avp2m_smoothkey (virtual-key code, default 36: Home; 0 disables) turns model smoothing off and on */
         static int skey = -1, sheld;
