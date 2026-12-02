@@ -453,7 +453,10 @@ static const char k_hlsl_pn[] =
     "struct PC { float e[3] : SV_TessFactor; float ins : SV_InsideTessFactor;\n"
     "  float3 b210 : B210; float3 b120 : B120; float3 b021 : B021; float3 b012 : B012; float3 b102 : B102; float3 b201 : B201; float3 b111 : B111; };\n"
     /* the inner control point of edge i->j, near i; bent less as the two normals part (hard edges), none without normals */
-    "float3 ecp(float3 pi, float3 pj, float3 ni, float3 nj) { float k = pnp.x * smoothstep(0.25, 0.8, dot(ni, nj));\n"
+    /* small detail (teeth, claws, spikes) stays as modelled: bending it pushes it through what lies close behind
+       (the gums), which flickers as the model moves; only edges that are large for their distance bend */
+    "float3 ecp(float3 pi, float3 pj, float3 ni, float3 nj) { float sz = length(pj - pi) / max(length((pi + pj) * 0.5 - pcam.xyz), 1);\n"
+    "  float k = pnp.x * smoothstep(0.25, 0.8, dot(ni, nj)) * smoothstep(0.012, 0.035, sz);\n"
     "  return (2 * pi + pj - k * dot(pj - pi, ni) * ni) / 3; }\n"
     "float efac(float3 a, float3 b) { float3 m = (a + b) * 0.5; float d = max(length(m - pcam.xyz), 1);\n"
     "  return clamp(length(b - a) / d * pnp.z, 1, pnp.y); }\n"
