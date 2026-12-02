@@ -149,6 +149,8 @@ def main():
     ap.add_argument('--ren', default=os.path.join(ROOT, 'build', 'avp2m_d3d11.ren'))
     ap.add_argument('--version', help='release version (default: the renderer source RENDERER_VERSION)')
     ap.add_argument('--out', default=os.path.join(ROOT, 'dist'))
+    ap.add_argument('--textures', default=os.path.join(ROOT, 'build', 'avp2m_textures.exe'),
+                    help='the texture tool (packed with its .bat files when it exists)')
     ap.add_argument('--launcher', default=os.path.join(ROOT, 'build', 'AVP2M_Launcher.exe'),
                     help='our launcher (packed when it exists and carries this version)')
     a = ap.parse_args()
@@ -190,6 +192,20 @@ def main():
         ours.add('AVP2M_Launcher.exe')
     else:
         print('note: no launcher at %s, packing without it' % a.launcher)
+    if a.textures and os.path.exists(a.textures):
+        tx = open(a.textures, 'rb').read()
+        if b'avp2m_textures extract' not in tx:
+            sys.exit('%s does not look like this project\'s texture tool' % a.textures)
+        files.append(('avp2m_textures.exe', tx))
+        ours.add('avp2m_textures.exe')
+        for bat in ('UPSCALE_TEXTURES.bat', 'PACK_TEXTURES.bat'):
+            files.append((bat, open(os.path.join(ROOT, 'tools', 'textures', bat), 'rb').read()))
+        files.append(('THIRD_PARTY_LICENSES_TEXTURES.txt', crlf(
+            'avp2m_textures.exe embeds stb_dxt (Rich Geldreich, Fabian Giesen; public domain / MIT, see the stb\n'
+            'repository). UPSCALE_TEXTURES.bat downloads Real-ESRGAN\'s realesrgan-ncnn-vulkan (BSD-3-Clause,\n'
+            'Xintao Wang et al., https://github.com/xinntao/Real-ESRGAN) on first use; it is not part of this zip.\n')))
+    else:
+        print('note: no texture tool at %s, packing without it' % a.textures)
     for name, _ in files:   # this project's files only
         ext = os.path.splitext(name)[1].lower()
         if ext in GAME_EXT and name not in ours:

@@ -33,7 +33,7 @@ jobs:
             (echo "renderer exports missing"; exit 1)
 
       - name: Release zip (artifact only)
-        run: python3 tools/make_release.py --ren build/avp2m_d3d11.ren --launcher build/AVP2M_Launcher.exe --out dist
+        run: python3 tools/make_release.py --ren build/avp2m_d3d11.ren --launcher build/AVP2M_Launcher.exe --textures build/avp2m_textures.exe --out dist
 
       - uses: actions/upload-artifact@v4
         with:
@@ -42,5 +42,6 @@ jobs:
             build/avp2m_d3d11.ren
             build/avp2m_trace.ren
             build/AVP2M_Launcher.exe
+            build/avp2m_textures.exe
             dist/*.zip
           if-no-files-found: error

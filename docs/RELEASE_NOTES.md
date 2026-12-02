@@ -1,5 +1,40 @@
 # Release notes
 
+## Next release (since 0.4.0, not released yet)
+
+### Upscaled textures, made on your own PC
+
+- `UPSCALE_TEXTURES.bat` with `avp2m_textures.exe`: put both in your game folder and run the .bat. It takes every texture out of your own install, AI-upscales it 4x on your graphics card (Real-ESRGAN, downloaded once), and packs the result into `mods\textures`. The game uses it automatically.
+  - Repeating textures stay seamless.
+  - Cut-outs (grates, fences) keep their transparency.
+  - It can be stopped and started again.
+  - It needs several GB of free space while it works.
+- The textures are compressed for the graphics card, so a level's upscaled textures fit in the 32-bit game's memory and load quickly.
+- Nothing from the games is shipped: everything is made from the copy you own. Don't share the results.
+- Your own texture packs work too: a PNG or DDS in `mods\textures` with a texture's path replaces it (for example `mods\textures\WorldTextures\Walls\x.dds`).
+- `avp2m_texmods 0` turns replacement textures off.
+
+### Normal maps and sheen
+
+- Every upscaled texture gets a normal map, so walls, armour and skin catch the light.
+  - Characters use the real direction of the lights around them.
+  - Walls take theirs from the level's baked lighting.
+  - Human skin gets only fine detail, and its AI-painted look is softened.
+  - Aliens get deep relief and a wet sheen.
+  - The Predalien has a glossy carapace and satin skin.
+  - Predators get metal armour with sharp highlights over a softer skin.
+- `avp2m_normals` sets the strength (percent, 100 by default).
+- `avp2m_gloss` sets the sheen (percent, 100 by default).
+- **End** turns normal maps off and on, to compare.
+- A mod can bring its own normal map as `<name>_n.dds` or `_n.png`.
+
+### Being tested: model smoothing
+
+- `avp2m_smooth` (percent, 100 by default) rounds off characters' outlines: heads, shoulders, the alien's dome. The graphics card subdivides their triangles as they are drawn; the game and its files are not changed.
+- Small details (teeth, claws) are left as they were.
+- **Home** turns it off and on.
+- Tell us about gaps, puffy parts or flicker.
+
 ## 0.4.0 (since 0.3.0-test1)
 
 The 3D world now matches the original renderer. We checked it against screenshots of the original game on the alien intro cutscene, the first alien, marine and predator levels, and in multiplayer.

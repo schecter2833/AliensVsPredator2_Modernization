@@ -65,6 +65,30 @@ These are new and off by default. Try them and report what you see.
 Anything here is added to the game's command line, for example `+avp2m_mousegain 250`. Every option is listed in
 [the renderer's settings table](../src/renderer/d3d11/README.md).
 
+## Upscaled textures, normal maps and smoothing
+
+1. Put `avp2m_textures.exe` and `UPSCALE_TEXTURES.bat` in the folder you play from (next to lithtech.exe).
+2. Run `UPSCALE_TEXTURES.bat`. The first time, it downloads the Real-ESRGAN upscaler (about 45 MB).
+   - It then works through every texture: about 5,000 for AVP2, a few hundred more with Primal Hunt.
+   - Upscaling is fastest on a recent graphics card.
+   - You can close it and run it again; it carries on where it stopped.
+3. Play. The game picks up `mods\textures` by itself.
+
+When it's done you can delete the `avp2m_texwork` folder. Keep `mods\textures`. If a new version of
+`avp2m_textures.exe` improves the packing, delete the `.dds` files in `mods\textures` and run
+`PACK_TEXTURES.bat`. That only takes minutes, because nothing is upscaled again.
+
+| Console / key | What it does |
+|---|---|
+| `avp2m_texmods 0/1` | replacement textures off / on |
+| `avp2m_normals` | normal map strength in percent (100) |
+| `avp2m_gloss` | sheen on aliens, predators and marines in percent (100) |
+| `avp2m_smooth` | model smoothing strength in percent (100; being tested) |
+| End | normal maps off and on |
+| Home | model smoothing off and on |
+
+The textures are made from your own copy of the game. Keep them for yourself.
+
 ## AVP2 campaigns inside Primal Hunt (experimental)
 
 With Primal Hunt, the launcher can start one game with all six campaigns: Primal Hunt's Corporate,
