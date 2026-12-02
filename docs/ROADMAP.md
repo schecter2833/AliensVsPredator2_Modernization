@@ -2,6 +2,15 @@
 
 The guiding rule: **never modify the original game modules or data** (`CShell.DLL`, `Object.LTO`, `.rez` content). Multiplayer servers verify them, and keeping them stock is what lets this project's players join existing 1.0.9.6 servers.
 
+## Two tracks
+
+The project runs on two tracks that share the renderer, launcher and tools:
+
+- **Compatible** (Phases 0-9 below): everything runs beside the stock game files, game code is only patched in memory, and multiplayer with stock 1.0.9.6 / Primal Hunt players and servers keeps working. This is what releases ship today.
+- **Modern** (the "Modern track" section below): single player first, with our own game code, so new models, animations, mechanics and lighting are not limited by what stock clients must agree on. Multiplayer is left out at first; if the track gains a community, its multiplayer is worked out with that community.
+
+Rendering features (textures, ray-traced lighting, upscaling) only change what each player sees, so they work on both tracks, multiplayer included.
+
 **Long-term goal: a truly modern and modular version of AVP2 and Primal Hunt.** Every part (renderer, input, sound, launcher, server, content loaders) is a separate, replaceable module behind a documented interface, configured from one place, so features can be added, swapped or switched off without touching the others or the original game files.
 
 ## Phase 0: Baseline and research
@@ -148,7 +157,42 @@ Builds on the D3D11 renderer.
 - [ ] Import straight from a player's own AVP 2010 install (Rebellion's Asura engine). Starting points: [Trololp/AVP2010ModelViewer](https://github.com/Trololp/AVP2010ModelViewer) and [Trololp/AVP2010MapViewer](https://github.com/Trololp/AVP2010MapViewer) read the game's files; community Asura extraction scripts exist (ModDB). Fan rips (e.g. The Models Resource) are fine for private prototyping but are not used or linked by the project.
 - [ ] Legal note: AVP 2010 assets belong to Rebellion/SEGA. The project ships only the loader and conversion tools; players extract assets from a copy they own.
 
+## Modern track: our own game code, single player first
+A diverging edition for single player and modding, built on the same renderer and tools. It may change game code and data formats freely; it never ships the games' own files (players bring their installs, as for the Compatible track).
+
+### M0: Foundation
+- [ ] Decide the code base for game logic: in-memory patches at first (as today), then the client shell and server objects rebuilt from source. Before shipping modified game code built from Monolith's AVP2 SDK, check what its licence allows next to GPL-3.0; the reconstruction projects (AVP2-Reconstructed, avp2src) are the other route.
+- [ ] Its own launcher mode and save folder, so it never mixes with a stock install or the Compatible track.
+- [ ] One mod format: a folder (or archive) with a manifest listing textures, models, animations, levels and code changes, loaded in a set order; a mod manager in the launcher.
+
+### M1: Content pipeline (textures, models, animations)
+- [x] Texture replacement (`mods\textures`) and texture tools: extract the games' textures, AI-upscale them on the player's own GPU (`UPSCALE_TEXTURES.bat`, Real-ESRGAN x4plus) — shared with the Compatible track
+- [ ] Normal and specular maps, generated from the (upscaled) textures or supplied by mods
+- [ ] Model extraction from `.abc` to glTF (Blender), with skeletons, weights, sockets and animations
+- [ ] Model replacement loader: glTF meshes on the original skeletons, so every existing animation plays on a new model
+- [ ] Animation replacement under the same names (better motion, same timing contract with the game code)
+- [ ] New skeletons with retargeting (for example AVP 2010-style rigs), then brand-new animations, called from our game code
+- [ ] GPU smoothing of stock models (D3D11 tessellation, PN triangles) with hard edges kept, as a no-content improvement
+
+### M2: Ray-traced lighting
+AVP2 levels are 10,000-40,000 triangles, so rays can be traced in D3D11 compute shaders on any modern GPU, in the current 32-bit game; hardware ray tracing (DXR) needs Direct3D 12 (to be confirmed for a 32-bit process) or the 64-bit engine.
+- [ ] Ray-tracing core: a BVH of the level geometry (built at level load) and of the frame's models (refit each frame), traversed in compute shaders
+- [ ] Ray-traced shadows from dynamic lights (muzzle flashes, flares, fires, the Predator's plasma)
+- [ ] Ray-traced ambient occlusion
+- [ ] One bounce of indirect light, with lightmaps and emissive textures as sources; the level's static light objects read from the world file
+- [ ] Reflections on wet floors, metal and glass
+- [ ] Denoising and temporal accumulation (needs motion vectors, shared with temporal upscaling in Phase 7)
+- [ ] Direct3D 12 / DXR path for RTX-class GPUs
+
+### M3: Gameplay and engine
+- [ ] New moves, weapons and mechanics in our game code (with the new animations of M1)
+- [ ] The rebuilt engine of Phase 4 as this track's base: frame-rate-independent physics in source, 64-bit later
+- [ ] Level editing with the modern pipeline of Phase 6, levels as mods
+
+### M4: Multiplayer, with the community
+- [ ] Once the track has players: its own server list and master, mod sets downloaded by the launcher from the server, and netcode work on the rebuilt engine
+
 ## Non-goals (for now)
-- Rewriting the game logic in `CShell` / `Object.LTO` (it would break multiplayer verification)
+- Rewriting the game logic in `CShell` / `Object.LTO` on the Compatible track (it would break multiplayer verification); the Modern track may
 - Redistributing or modifying any game assets
 - Shipping texture packs ourselves (we provide the loader; packs come from the community)
