@@ -1,6 +1,9 @@
 # Release notes
 
-## Next release (since 0.4.0, not released yet)
+## 0.5.0-test1 (since 0.4.0, a test release)
+
+A test release for the new graphics: upscaled textures made on your own PC, normal maps and sheen,
+smoother and more detailed characters, sharp menus, and a Graphics menu crash fixed.
 
 ### Upscaled textures, made on your own PC
 
@@ -31,9 +34,28 @@
 ### Being tested: model smoothing
 
 - `avp2m_smooth` (percent, 100 by default) rounds off characters' outlines: heads, shoulders, the alien's dome. The graphics card subdivides their triangles as they are drawn; the game and its files are not changed.
-- Small details (teeth, claws) are left as they were.
+- Each model is smoothed as one piece, so faces and heads don't split apart.
+- `avp2m_smoothdetail` sets how finely they are subdivided (160 by default; higher is finer).
+- Small details (teeth, claws) keep their shape.
 - **Home** turns it off and on.
 - Tell us about gaps, puffy parts or flicker.
+
+### Being tested: displacement
+
+- On smoothed characters, the surface is pushed in and out by a height map made from the upscaled skin: an alien's ridges and tubes, a predator mask's brow and dome stand out, outlines included.
+- `PACK_TEXTURES.bat` makes the height maps (`<skin>_h.dds`) for character skins. If you upscaled before this release, run `MAKE_HEIGHT_MAPS.bat` once (a few minutes per game).
+- Strongest on aliens, gentle on predators and marines. Texture seams stay closed.
+- `avp2m_displace` sets the strength (percent, 100 by default, up to 400). **Page Up** turns it off and on.
+
+### Sharper menus
+
+- Menus are drawn at your screen's resolution instead of a 640x480 page stretched to fit, so the menu characters, planets and stars are much sharper. `avp2m_menuss 0` goes back to the old way.
+- Menu fonts and help text can be AI-upscaled too. The game hands them over without file names, so they are collected while you look at the menus: start once with `avp2m_surfdump 1` (Extra command line in the launcher: `+avp2m_surfdump 1`), visit the menus, then run `UPSCALE_MENUS.bat`. `avp2m_surfmods 0` turns the upscaled menu art off.
+
+### Fixed
+
+- Leaving the Graphics options screen crashed the game. The screen showed no Resolution row: the renderer named its display modes differently from the original renderer, so the menu's list stayed empty. It now shows your resolution, and leaving it works.
+- Opening the Graphics options screen crashed when the game's resolution wasn't one your display offers (for example after moving to another monitor).
 
 ## 0.4.0 (since 0.3.0-test1)
 

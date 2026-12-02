@@ -65,7 +65,7 @@ These are new and off by default. Try them and report what you see.
 Anything here is added to the game's command line, for example `+avp2m_mousegain 250`. Every option is listed in
 [the renderer's settings table](../src/renderer/d3d11/README.md).
 
-## Upscaled textures, normal maps and smoothing
+## Upscaled textures, normal maps, smoothing and sharper menus
 
 1. Put `avp2m_textures.exe` and `UPSCALE_TEXTURES.bat` in the folder you play from (next to lithtech.exe).
 2. Run `UPSCALE_TEXTURES.bat`. The first time, it downloads the Real-ESRGAN upscaler (about 45 MB).
@@ -84,8 +84,22 @@ When it's done you can delete the `avp2m_texwork` folder. Keep `mods\textures`. 
 | `avp2m_normals` | normal map strength in percent (100) |
 | `avp2m_gloss` | sheen on aliens, predators and marines in percent (100) |
 | `avp2m_smooth` | model smoothing strength in percent (100; being tested) |
+| `avp2m_smoothdetail` | how finely smoothed models are subdivided (160) |
+| `avp2m_displace` | displacement strength in percent (100, up to 400; being tested) |
+| `avp2m_menuss 0/1` | menus at the screen's resolution off / on |
+| `avp2m_surfmods 0/1` | upscaled menu art off / on |
+| `avp2m_surfdump 1` | collect menu art for `UPSCALE_MENUS.bat` |
 | End | normal maps off and on |
 | Home | model smoothing off and on |
+| Page Up | displacement off and on |
+
+**Height maps for displacement:** `PACK_TEXTURES.bat` makes them for character skins. If your textures
+were packed before 0.5.0, run `MAKE_HEIGHT_MAPS.bat` once.
+
+**Menu fonts and text:** start the game once with `+avp2m_surfdump 1` in the launcher's Extra command
+line and open the menus you use. Each new picture is saved in `mods\surfaces\_dump`. Then run
+`UPSCALE_MENUS.bat` (next to lithtech.exe); it skips what it has done already, so run it again after
+collecting more. Remove `+avp2m_surfdump 1` afterwards.
 
 The textures are made from your own copy of the game. Keep them for yourself.
 
