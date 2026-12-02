@@ -167,7 +167,7 @@ A diverging edition for single player and modding, built on the same renderer an
 
 ### M1: Content pipeline (textures, models, animations)
 - [x] Texture replacement (`mods\textures`) and texture tools: extract the games' textures, AI-upscale them on the player's own GPU (`UPSCALE_TEXTURES.bat`, Real-ESRGAN x4plus) — shared with the Compatible track
-- [ ] Normal and specular maps, generated from the (upscaled) textures or supplied by mods
+- [x] Normal maps and sheen, generated from the upscaled textures by `avp2m_textures pack` (BC-compressed, per kind: human skin, creatures, level) or supplied by mods as `_n` files; per-pixel lighting from the models' real lights and the lightmap's slope; wet sheen for aliens, metal and skin split for predators; `avp2m_normals`, `avp2m_gloss`, End toggles
 - [ ] Model extraction from `.abc` to glTF (Blender), with skeletons, weights, sockets and animations
 - [ ] Model replacement loader: glTF meshes on the original skeletons, so every existing animation plays on a new model
 - [ ] Animation replacement under the same names (better motion, same timing contract with the game code)
