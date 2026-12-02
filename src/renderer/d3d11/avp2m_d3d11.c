@@ -387,6 +387,7 @@ static ID3D11Buffer *g_spr_vb, *g_spr_cvb;
 static ID3D11Buffer *g_mdl_vb, *g_mdl_cvb;
 static ID3D11InputLayout  *g_layout3d;
 static ID3D11Buffer       *g_cb3d, *g_cbdl;
+static ID3D11Buffer       *g_cbml;   /* b3: a model's main light direction for its normal maps (w: how much of its light has a direction) */
 static ID3D11Texture2D    *g_depth_tex;
 static ID3D11DepthStencilView *g_dsv;
 static ID3D11DepthStencilState *g_ds_on, *g_ds_off;
@@ -424,6 +425,7 @@ static int cvar_int(const char *name, int def)
 static const char k_hlsl3d[] =
     "cbuffer C : register(b0) { float4x4 vp; float4 lmscale; };\n"
     "Texture2D t : register(t0); Texture2D lm : register(t1); Texture2D nm : register(t2);\n"
+    "cbuffer ML : register(b3) { float4 mld; };\n"
     "SamplerState s : register(s0); SamplerState sl : register(s1);\n"
     "struct VI { float3 p : POSITION; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; };\n"
     "struct VO { float4 p : SV_Position; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 wp : TEXCOORD2; };\n"
@@ -455,17 +457,30 @@ static const char k_hlsl3d[] =
        (no tangents in the vertex data), the map's xy scaled by the strength */
     "float3 gN(float3 wp) { return normalize(cross(ddx(wp), ddy(wp))); }\n"
     "float3 bumpN(float3 N, float3 wp, float2 uv) { if (lmscale.w <= 0) return N;\n"
-    "  float3 m = nm.Sample(s, uv).xyz * 2 - 1; m.xy *= lmscale.w;\n"
+    "  float2 mxy = nm.Sample(s, uv).xy * 2 - 1; float3 m = float3(mxy * lmscale.w, sqrt(saturate(1 - dot(mxy, mxy))));\n"
     "  float3 dp1 = ddx(wp), dp2 = ddy(wp); float2 du1 = ddx(uv), du2 = ddy(uv);\n"
     "  float3 a = cross(dp2, N), b = cross(N, dp1); float3 T = a * du1.x + b * du2.x; float3 B = a * du1.y + b * du2.y;\n"
     "  float im = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-20));\n"
     "  return normalize(T * im * m.x + B * im * m.y + N * max(m.z, 0.05)); }\n"
     /* baked light has no direction: take it from where the lightmap (or vertex light) gets brighter
        across the surface, and shade the bumped normal against that, relative to the flat surface */
-    "float bumpf(float3 N, float3 Nb, float3 wp, float lum) { if (lmscale.w <= 0) return 1;\n"
-    "  float3 dp1 = ddx(wp), dp2 = ddy(wp); float3 a = cross(dp2, N), b = cross(N, dp1);\n"
-    "  float det = dot(dp1, a); float3 g = abs(det) > 1e-12 ? (a * ddx(lum) + b * ddy(lum)) / det : float3(0, 0, 0);\n"
-    "  float gl = length(g); float3 L = normalize(N + (gl > 1e-7 ? g / gl * saturate(gl * 64) : float3(0, 0, 0)));\n"
+    /* light direction for baked light: models bring theirs (mld); lightmapped surfaces take it from the
+       lightmap's slope, read one lightmap texel to each side and turned into a world direction; vertex-lit
+       ones from the screen-space slope of their light. The slope relative to the brightness tilts the
+       light from straight-on toward where it gets brighter. */
+    "float3 sgrad(float3 N, float3 wp, float dfx, float dfy) { float3 dp1 = ddx(wp), dp2 = ddy(wp);\n"
+    "  float3 a = cross(dp2, N), b = cross(N, dp1); float det = dot(dp1, a);\n"
+    "  return abs(det) > 1e-12 ? (a * dfx + b * dfy) / det : float3(0, 0, 0); }\n"
+    "float lml(float2 uv) { return dot(lm.Sample(sl, uv).rgb, 0.333); }\n"
+    "float3 lmgrad(float3 N, float3 wp, float2 luv) { uint lw, lh; lm.GetDimensions(lw, lh);\n"
+    "  float2 e = float2(1.0 / max(lw, 1), 1.0 / max(lh, 1));\n"
+    "  float fu = (lml(luv + float2(e.x, 0)) - lml(luv - float2(e.x, 0))) / (2 * e.x);\n"
+    "  float fv = (lml(luv + float2(0, e.y)) - lml(luv - float2(0, e.y))) / (2 * e.y);\n"
+    "  return fu * sgrad(N, wp, ddx(luv.x), ddy(luv.x)) + fv * sgrad(N, wp, ddx(luv.y), ddy(luv.y)); }\n"
+    "float bumpg(float3 N, float3 Nb, float3 g, float lum) { if (lmscale.w <= 0) return 1;\n"
+    "  if (mld.w > 0.001) { float3 L = mld.xyz; return clamp(lerp(saturate(dot(Nb, N) * 1.15), saturate(dot(Nb, L)) / max(dot(N, L), 0.2), mld.w), 0, 2); }\n"
+    "  float gl = length(g); float tilt = saturate(gl / max(lum, 0.02) * 48);\n"
+    "  float3 L = normalize(N + (gl > 1e-7 ? g / gl * tilt * 1.5 : float3(0, 0, 0)));\n"
     "  return clamp(saturate(dot(Nb, L)) / max(dot(N, L), 0.25), 0, 2); }\n"
     "float3 dyn(float3 wp, float3 nn) { float3 l = 0; int n = (int)dlc.x; if (n <= 0) return l;\n"
     "  for (int k = 0; k < n; k++) { float3 d = dlp[k].xyz - wp; float dist = length(d) + 1e-4;\n"
@@ -479,7 +494,9 @@ static const char k_hlsl3d[] =
     "  return l * dlc.y; }\n"
     "float3 wlight(VO i, float3 N, float3 Nb) { if (wcol.w > 0.5) return 1;\n"
     "  float3 base = i.c.a > 0.5 ? lm.Sample(sl, i.luv).rgb * i.c.a : i.c.rgb;\n"
-    "  float bf = bumpf(N, Nb, i.wp, dot(base, 0.333));\n"
+    "  float lum = dot(base, 0.333);\n"
+    "  float3 g = i.c.a > 0.5 ? lmgrad(N, i.wp, i.luv) * i.c.a : sgrad(N, i.wp, ddx(lum), ddy(lum));\n"
+    "  float bf = bumpg(N, Nb, g, lum);\n"
     "  if (dlc.z > 0) { float3 D = dyns(i.wp);\n"
     "    return (i.c.a > 0.5 ? saturate(base * bf + D) * lmscale.x : saturate(base * bf + D * dlc.z)) * wcol.rgb; }\n"
     "  return ((i.c.a > 0.5 ? base * lmscale.x : base) * bf + dyn(i.wp, Nb)) * wcol.rgb; }\n"
@@ -517,7 +534,7 @@ static const char k_hlsl3d[] =
     "  if (wf.w > 0.5) o.rgb = wf.z > 1.5 ? o.rgb : (wf.z > 0.5 ? o.rgb * lsc.rgb : post(o.rgb));\n"
     "  return o; }\n"
     "float4 ps_mdl(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); float3 N = gN(i.wp);\n"
-    "  float3 o = c.rgb * i.c.rgb * bumpf(N, bumpN(N, i.wp, i.uv), i.wp, dot(i.c.rgb, 0.333));\n"
+    "  float ml = dot(i.c.rgb, 0.333); float3 o = c.rgb * i.c.rgb * bumpg(N, bumpN(N, i.wp, i.uv), sgrad(N, i.wp, ddx(ml), ddy(ml)), ml);\n"
     "  return float4(post(fogit(lmscale.z > 0.5 ? o : saturate(o), i.wp)), c.a * i.c.a); }\n";
 
 static const char k_hlsl[] =
@@ -704,6 +721,7 @@ static int create_objects(void)
     if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cbdl))) return 0;
     bd.ByteWidth = 16;
     ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cb_tm);
+    ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cbml);
     memset(&bd, 0, sizeof bd);
     bd.ByteWidth = sizeof(WVertex) * 6 * MAX_SPRITES;
     bd.Usage = D3D11_USAGE_DYNAMIC;
@@ -985,6 +1003,7 @@ static void release_device(void)
     SAFE_RELEASE(g_ds_portal2, ID3D11DepthStencilState);
     SAFE_RELEASE(g_cb3d, ID3D11Buffer);
     SAFE_RELEASE(g_cbdl, ID3D11Buffer);
+    SAFE_RELEASE(g_cbml, ID3D11Buffer);
     SAFE_RELEASE(g_layout3d, ID3D11InputLayout);
     SAFE_RELEASE(g_ps3d, ID3D11PixelShader);
     SAFE_RELEASE(g_ps_spr, ID3D11PixelShader);
@@ -1336,14 +1355,13 @@ static void make_normal_map(RTexture *rt, const char *nm, const TexModImage *pic
     desc.Height = n.h;
     desc.MipLevels = n.mips;
     desc.ArraySize = 1;
-    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.Format = (DXGI_FORMAT)n.dxgi;
     desc.SampleDesc.Count = 1;
     desc.Usage = D3D11_USAGE_IMMUTABLE;
     desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     for (i = 0; i < n.mips; i++) {
-        uint32_t mw = n.w >> i;
         init[i].pSysMem = n.pix[i];
-        init[i].SysMemPitch = (mw ? mw : 1) * 4;
+        init[i].SysMemPitch = n.pitch[i];
         init[i].SysMemSlicePitch = 0;
     }
     if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &desc, init, &rt->ntex)) &&
@@ -1351,7 +1369,7 @@ static void make_normal_map(RTexture *rt, const char *nm, const TexModImage *pic
         ID3D11Texture2D_Release(rt->ntex);
         rt->ntex = NULL;
     }
-    if (nlog++ < 3) rlog("normal maps: %s %s (%lux%lu)", nm, own ? "from the mod's _n.png" : "made from its picture",
+    if (nlog++ < 3) rlog("normal maps: %s %s (%lux%lu)", nm, own ? "from the mod's _n file" : "made from its picture",
                          (unsigned long)n.w, (unsigned long)n.h);
     avp2m_texmod_free(&n);
 }
@@ -1375,14 +1393,13 @@ static void replace_from_mods(RTexture *rt)
     desc.Height = img.h;
     desc.MipLevels = img.mips;
     desc.ArraySize = 1;
-    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.Format = (DXGI_FORMAT)img.dxgi;
     desc.SampleDesc.Count = 1;
     desc.Usage = D3D11_USAGE_IMMUTABLE;
     desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     for (i = 0; i < img.mips; i++) {
-        uint32_t mw = img.w >> i;
         init[i].pSysMem = img.pix[i];
-        init[i].SysMemPitch = (mw ? mw : 1) * 4;
+        init[i].SysMemPitch = img.pitch[i];
         init[i].SysMemSlicePitch = 0;
     }
     if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &desc, init, &tex)) &&
@@ -3177,8 +3194,22 @@ static uint32_t g_nvis_objs, g_nvis_seen;
  *   triangle +0x00 u16 indices[3], +0x08 uv[3] (float pairs) */
 typedef const float *(__fastcall *PFN_NodeXforms)(void *self, void *edx);
 /* blend: 0 solid, 1 alpha (object alpha < 255), 2 additive (flags2 0x04) */
-typedef struct MdlDraw { RTexture *tex; RTexture *env; UINT first, count; int blend; int cull; } MdlDraw;
+typedef struct MdlDraw { RTexture *tex; RTexture *env; UINT first, count; int blend; int cull; float ld[4]; } MdlDraw;
 static int g_envmap = 1;   /* cvar avp2m_envmap: FLAG_ENVIRONMENTMAP models add their skin's linked environment texture */
+
+/* b3 for the 3D pixel shaders: a model's main light direction (w: its share of the light), or zero for
+   level surfaces, which take theirs from the lightmap. */
+static void set_model_light(const float *ld)
+{
+    static const float zero[4] = { 0, 0, 0, 0 };
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (!g_cbml) return;
+    if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_cbml, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+        memcpy(m.pData, ld ? ld : zero, 16);
+        ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cbml, 0);
+    }
+    ID3D11DeviceContext_PSSetConstantBuffers(g_ctx, 3, 1, &g_cbml);
+}
 
 static void xform34(const float *m, const float *v, float *o)
 {
@@ -3861,6 +3892,27 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                             om[2] * (om[4] * om[9] - om[5] * om[8]);
                 pcull = det < 0 ? 2 : 1;
             }
+            {   /* the model's main light direction, for its normal maps: the lights that reach its centre,
+                   weighted by brightness, and how much of its light that is (the rest is the ambient grid) */
+                float c3[3] = { om[3], om[7], om[11] }, dsum[3] = { 0, 0, 0 }, dl, amb;
+                int li, kk;
+                for (li = 0; li < g_nmlights; li++) {
+                    const MLight *L = &g_mlights[li];
+                    float d[3] = { L->pos[0] - c3[0], L->pos[1] - c3[1], L->pos[2] - c3[2] };
+                    float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) + 1e-6f, att = 1.0f - dist / L->radius;
+                    float lum = (L->col[0] + L->col[1] + L->col[2]) / 3.0f * att;
+                    if (att <= 0) continue;
+                    for (kk = 0; kk < 3; kk++) dsum[kk] += d[kk] / dist * lum;
+                }
+                if (g_sun_on) {
+                    float lum = (g_sun_col[0] + g_sun_col[1] + g_sun_col[2]) / 3.0f;
+                    for (kk = 0; kk < 3; kk++) dsum[kk] += g_sun_dir[kk] * lum;
+                }
+                dl = sqrtf(dsum[0] * dsum[0] + dsum[1] * dsum[1] + dsum[2] * dsum[2]);
+                amb = (mamb[0] + mamb[1] + mamb[2]) / 3.0f;
+                for (kk = 0; kk < 3; kk++) list[nd].ld[kk] = dl > 1e-6f ? dsum[kk] / dl : 0;
+                list[nd].ld[3] = dl > 1e-6f ? dl / (dl + amb + 0.05f) : 0;
+            }
             list[nd].tex = tex;
             list[nd].env = penv;
             list[nd].cull = pcull;
@@ -3931,10 +3983,12 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             ID3D11DeviceContext_PSSetShader(g_ctx, envon ? g_ps_mse : (g_ps_ms ? g_ps_ms : g_ps3d), NULL, 0);
         }
         ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 3, srv);
+        set_model_light(list[i].ld);
         ID3D11DeviceContext_Draw(g_ctx, list[i].count, list[i].first);
     }
     ID3D11DeviceContext_PSSetShader(g_ctx, g_ps3d, NULL, 0);
     if (rcull) ID3D11DeviceContext_RSSetState(g_ctx, g_rast);
+    set_model_light(NULL);
     if (ntrans) {   /* translucent and additive models: after the solid ones, depth test without writes */
         int cur = -1;
         static int tlog;
@@ -3951,12 +4005,14 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             srv[1] = g_white_srv;
             srv[2] = list[i].tex && list[i].tex->nsrv ? list[i].tex->nsrv : g_flatn_srv;
             ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 3, srv);
+            set_model_light(list[i].ld);
             ID3D11DeviceContext_Draw(g_ctx, list[i].count, list[i].first);
         }
         ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_on, 0);
         ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
         ID3D11DeviceContext_PSSetShader(g_ctx, g_ps3d, NULL, 0);
         if (tlog < 5) { rlog("models: %lu translucent or additive pieces", (unsigned long)ntrans); tlog++; }
+        set_model_light(NULL);
     }
 }
 
@@ -5257,6 +5313,7 @@ static void render_world(const uint8_t *sd)
     {
         ID3D11Buffer *pcbs[3] = { g_cb3d, g_cbw, g_cbdl };
         ID3D11DeviceContext_PSSetConstantBuffers(g_ctx, 0, 3, pcbs);
+        set_model_light(NULL);
     }
     write_dlights(pos, 0);
     {

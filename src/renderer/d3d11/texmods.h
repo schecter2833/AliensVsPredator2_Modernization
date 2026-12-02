@@ -8,7 +8,10 @@
 
 typedef struct TexModImage {
     uint32_t w, h, mips;               /* size of level 0, number of levels */
-    uint8_t *pix[TEXMOD_MAX_MIPS];     /* BGRA, tightly packed, level i is (w>>i) x (h>>i) (at least 1) */
+    uint32_t dxgi;                     /* DXGI_FORMAT: 87 BGRA (from a PNG), 71 BC1, 77 BC3, 83 BC5 (from a .dds) */
+    uint8_t *pix[TEXMOD_MAX_MIPS];     /* level i, (w>>i) x (h>>i) at least 1 */
+    uint32_t pitch[TEXMOD_MAX_MIPS];   /* bytes per row (of 4x4 blocks for BC) */
+    uint8_t *blob;                     /* a .dds file's data, which pix[] point into */
 } TexModImage;
 
 int avp2m_texmods_present(void);                          /* is there a mods\textures folder? */

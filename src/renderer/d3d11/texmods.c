@@ -63,6 +63,8 @@ static void build_mips(TexModImage *img)
 {
     uint32_t lv;
     img->mips = 1;
+    img->dxgi = 87;
+    img->pitch[0] = img->w * 4;
     for (lv = 1; lv < TEXMOD_MAX_MIPS; lv++) {
         uint32_t pw = img->w >> (lv - 1), ph = img->h >> (lv - 1), cw, ch, x, y;
         const uint8_t *s;
@@ -84,6 +86,7 @@ static void build_mips(TexModImage *img)
                                                      s[(y1 * pw + x0) * 4 + c] + s[(y1 * pw + x1) * 4 + c] + 2) / 4);
         }
         img->pix[lv] = d;
+        img->pitch[lv] = cw * 4;
         img->mips = lv + 1;
     }
 }
@@ -97,7 +100,7 @@ int avp2m_texmod_normalmap(const TexModImage *src, TexModImage *out, float k)
     float *hgt, *blur;
     const uint8_t *p = src->pix[0];
     memset(out, 0, sizeof *out);
-    if (!p || w < 2 || h < 2) return 0;
+    if (!p || w < 2 || h < 2 || src->dxgi != 87) return 0;   /* only from a PNG; packed textures bring their own */
     hgt = (float *)malloc((size_t)w * h * sizeof(float));
     blur = (float *)malloc((size_t)w * h * sizeof(float));
     out->pix[0] = (uint8_t *)malloc((size_t)w * h * 4);
@@ -133,6 +136,50 @@ int avp2m_texmod_normalmap(const TexModImage *src, TexModImage *out, float k)
     return 1;
 }
 
+/* A .dds written by avp2m_textures pack (or any tool): BC1 (DXT1), BC3 (DXT5), BC5 (ATI2/BC5U) with mips. */
+static int load_dds(const char *path, TexModImage *out)
+{
+    HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    DWORD size, got = 0;
+    const uint32_t *h;
+    uint32_t w, ht, mips, fourcc, bs, lv, off = 128;
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    size = GetFileSize(f, NULL);
+    if (size < 128 || size > 256u * 1024 * 1024 || !(out->blob = (uint8_t *)malloc(size)) ||
+        !ReadFile(f, out->blob, size, &got, NULL) || got != size) {
+        CloseHandle(f);
+        free(out->blob);
+        out->blob = NULL;
+        return 0;
+    }
+    CloseHandle(f);
+    h = (const uint32_t *)out->blob;
+    w = h[4]; ht = h[3]; mips = h[7] ? h[7] : 1; fourcc = h[21];
+    if (h[0] != 0x20534444 || !w || !ht || w > 16384 || ht > 16384 || (w & 3) || (ht & 3)) goto bad;
+    switch (fourcc) {
+    case 0x31545844: out->dxgi = 71; bs = 8; break;      /* DXT1 -> BC1_UNORM */
+    case 0x35545844: out->dxgi = 77; bs = 16; break;     /* DXT5 -> BC3_UNORM */
+    case 0x32495441: case 0x55354342: out->dxgi = 83; bs = 16; break;   /* ATI2 / BC5U -> BC5_UNORM */
+    default: goto bad;
+    }
+    if (mips > TEXMOD_MAX_MIPS) mips = TEXMOD_MAX_MIPS;
+    for (lv = 0; lv < mips; lv++) {
+        uint32_t mw = w >> lv ? w >> lv : 1, mh = ht >> lv ? ht >> lv : 1;
+        uint32_t pitch = ((mw + 3) / 4) * bs, n = pitch * ((mh + 3) / 4);
+        if (off + n > size) break;
+        out->pix[lv] = out->blob + off;
+        out->pitch[lv] = pitch;
+        off += n;
+    }
+    if (!lv) goto bad;
+    out->w = w; out->h = ht; out->mips = lv;
+    return 1;
+bad:
+    free(out->blob);
+    memset(out, 0, sizeof *out);
+    return 0;
+}
+
 int avp2m_texmod_load(const char *name, TexModImage *out)
 {
     char path[MAX_PATH * 2];
@@ -153,6 +200,8 @@ int avp2m_texmod_load(const char *name, TexModImage *out)
     if (n + (size_t)(dot - name) + 5 >= sizeof path) return 0;
     memcpy(path, g_root, n);
     memcpy(path + n, name, (size_t)(dot - name));
+    strcpy(path + n + (dot - name), ".dds");
+    if (load_dds(path, out)) return 1;
     strcpy(path + n + (dot - name), ".png");
     if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) return 0;
     if (!MultiByteToWideChar(CP_ACP, 0, path, -1, wpath, MAX_PATH * 2)) return 0;
@@ -181,6 +230,7 @@ done:
 void avp2m_texmod_free(TexModImage *img)
 {
     uint32_t i;
-    for (i = 0; i < TEXMOD_MAX_MIPS; i++) free(img->pix[i]);
+    if (img->blob) free(img->blob);
+    else for (i = 0; i < TEXMOD_MAX_MIPS; i++) free(img->pix[i]);
     memset(img, 0, sizeof *img);
 }

@@ -3,6 +3,14 @@
  *
  *   avp2m_textures.exe extract <output folder> <pad> <AVP2 folder> [Primal Hunt folder]
  *   avp2m_textures.exe crop <upscaled folder> <output folder> <scale> <pad>
+ *   avp2m_textures.exe pack <mods\textures folder>
+ *
+ * pack turns every PNG in mods\textures into what the renderer loads fastest and keeps smallest: a .dds
+ * next to it, block-compressed (BC1, or BC3 with alpha) with its mip chain, and a normal map <name>_n.dds
+ * (BC5). The 32-bit game can only hold so much: uncompressed 4x textures run it out of memory. Normal maps
+ * are made per kind of texture: human skin gets only fine detail and its painted look softened (the AI
+ * upscale draws outlines on faces), creatures (aliens, predators) and the level get stronger relief.
+ * A .dds that is newer than its PNG is left alone; delete the .dds files to pack again.
  *
  * extract writes each texture with <pad> pixels of its own opposite edges around it (textures repeat in
  * the game), so an upscaler sees the neighbours a tiling texture really has; crop then cuts the padding
@@ -23,7 +31,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <stdint.h>
+#include <math.h>
+#define STB_DXT_IMPLEMENTATION
+#include "../../third_party/stb/stb_dxt.h"
 
 static const GUID k_clsid_wic = { 0xcacaf262, 0x9370, 0x4615, { 0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a } };
 static const GUID k_iid_wicfactory = { 0xec5ec8a9, 0xc395, 0x4314, { 0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70 } };
@@ -318,11 +330,250 @@ static void crop_tree(const char *in, const char *out, unsigned scale, unsigned 
     FindClose(h);
 }
 
+
+/* ---- pack: PNG -> BC-compressed DDS with mips, plus a BC5 normal map ---- */
+
+enum { KIND_WORLD, KIND_HUMAN, KIND_CREATURE, KIND_FLAT };
+
+static int has(const char *up, const char *needle) { return strstr(up, needle) != NULL; }
+
+static int kind_of(const char *path)
+{
+    char up[MAX_PATH * 2];
+    size_t i;
+    for (i = 0; path[i] && i < sizeof up - 1; i++) up[i] = (char)(path[i] == '/' ? '\\' : toupper((unsigned char)path[i]));
+    up[i] = 0;
+    if (has(up, "\\INTERFACE\\") || has(up, "\\SPRITETEXTURES\\") || has(up, "VISION\\") || has(up, "\\SFX\\")) return KIND_FLAT;
+    if (has(up, "\\SKINS\\")) {
+        if (has(up, "ALIEN") || has(up, "PRED") || has(up, "HUGGER") || has(up, "QUEEN") || has(up, "BRSTR") ||
+            has(up, "DRONE") || has(up, "RUNNER") || has(up, "PRAETORIAN") || has(up, "EGG")) return KIND_CREATURE;
+        if (has(up, "\\CHARACTERS\\MARINE\\")) return KIND_HUMAN;
+        if (has(up, "\\PROPS\\") && (has(up, "HEAD") || has(up, "TORSO") || has(up, "ARMS") || has(up, "LEGS") ||
+                                     has(up, "DEAD") || has(up, "BODY") || has(up, "LABOR") || has(up, "SCIENTIST")))
+            return KIND_HUMAN;
+    }
+    return KIND_WORLD;
+}
+
+typedef struct { unsigned w, h; uint8_t *p; } Img;   /* BGRA */
+
+static Img downsample(const Img *s)
+{
+    Img d;
+    unsigned x, y;
+    d.w = s->w > 1 ? s->w / 2 : 1; d.h = s->h > 1 ? s->h / 2 : 1;
+    d.p = (uint8_t *)malloc((size_t)d.w * d.h * 4);
+    if (!d.p) return d;
+    for (y = 0; y < d.h; y++) for (x = 0; x < d.w; x++) {
+        unsigned x0 = x * 2 < s->w ? x * 2 : s->w - 1, x1 = x * 2 + 1 < s->w ? x * 2 + 1 : s->w - 1;
+        unsigned y0 = y * 2 < s->h ? y * 2 : s->h - 1, y1 = y * 2 + 1 < s->h ? y * 2 + 1 : s->h - 1;
+        int c;
+        for (c = 0; c < 4; c++)
+            d.p[(y * d.w + x) * 4 + c] = (uint8_t)((s->p[(y0 * s->w + x0) * 4 + c] + s->p[(y0 * s->w + x1) * 4 + c] +
+                                                   s->p[(y1 * s->w + x0) * 4 + c] + s->p[(y1 * s->w + x1) * 4 + c] + 2) / 4);
+    }
+    return d;
+}
+
+/* Human skin: blend toward a soft (quarter size, bilinear back up) version, which takes the painted
+   outlines the AI upscale draws on faces back out while keeping most of the new sharpness. */
+static void soften(Img *im, float amount)
+{
+    Img a = downsample(im), b;
+    unsigned x, y;
+    if (!a.p) return;
+    b = downsample(&a);
+    free(a.p);
+    if (!b.p) return;
+    for (y = 0; y < im->h; y++) for (x = 0; x < im->w; x++) {
+        float fx = ((float)x + 0.5f) * b.w / im->w - 0.5f, fy = ((float)y + 0.5f) * b.h / im->h - 0.5f;
+        int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
+        float tx = fx - x0, ty = fy - y0;
+        int c;
+        for (c = 0; c < 3; c++) {
+#define BP(xx, yy) (float)b.p[((((yy) + (int)b.h) % (int)b.h) * b.w + (((xx) + (int)b.w) % (int)b.w)) * 4 + c]
+            float v = (BP(x0, y0) * (1 - tx) + BP(x0 + 1, y0) * tx) * (1 - ty) + (BP(x0, y0 + 1) * (1 - tx) + BP(x0 + 1, y0 + 1) * tx) * ty;
+#undef BP
+            uint8_t *o = im->p + ((size_t)y * im->w + x) * 4 + c;
+            *o = (uint8_t)(*o + (v - *o) * amount + 0.5f);
+        }
+    }
+    free(b.p);
+}
+
+static void box_blur(float *a, float *tmp, unsigned w, unsigned h, int r)
+{
+    unsigned x, y;
+    int k;
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+        float sum = 0;
+        for (k = -r; k <= r; k++) sum += a[y * w + ((int)x + k + (int)w * 8) % (int)w];
+        tmp[y * w + x] = sum / (2 * r + 1);
+    }
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+        float sum = 0;
+        for (k = -r; k <= r; k++) sum += tmp[(((int)y + k + (int)h * 8) % (int)h) * w + x];
+        a[y * w + x] = sum / (2 * r + 1);
+    }
+}
+
+/* Normal map (x right, y down the image, z out; stored R, G, B) from brightness, high-passed so
+   painted colour regions (dark eyebrows, a red stripe) don't become dents: only detail smaller than
+   about 1/32 of the texture shapes the surface. */
+static Img normal_map(const Img *im, float k, int detail_only)
+{
+    Img n;
+    unsigned w = im->w, h = im->h, x, y;
+    float *hg = (float *)malloc((size_t)w * h * sizeof(float)), *lo = (float *)malloc((size_t)w * h * sizeof(float)),
+          *tmp = (float *)malloc((size_t)w * h * sizeof(float));
+    n.w = w; n.h = h; n.p = (uint8_t *)malloc((size_t)w * h * 4);
+    if (!hg || !lo || !tmp || !n.p) { free(hg); free(lo); free(tmp); free(n.p); n.p = NULL; return n; }
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+        const uint8_t *q = im->p + ((size_t)y * w + x) * 4;
+        hg[y * w + x] = lo[y * w + x] = (q[2] * 0.299f + q[1] * 0.587f + q[0] * 0.114f) / 255.0f;
+    }
+    {
+        int r = (int)(w < h ? w : h) / (detail_only ? 96 : 32);
+        if (r < 1) r = 1;
+        box_blur(lo, tmp, w, h, r);
+        box_blur(lo, tmp, w, h, r);
+        for (y = 0; y < w * h; y++) hg[y] -= lo[y];
+        box_blur(hg, tmp, w, h, 1);
+    }
+#define H(xx, yy) hg[((((int)(yy)) + (int)h) % (int)h) * w + ((((int)(xx)) + (int)w) % (int)w)]
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+        int xi = (int)x, yi = (int)y;
+        float dx = (H(xi + 1, yi - 1) + 2 * H(xi + 1, yi) + H(xi + 1, yi + 1)) - (H(xi - 1, yi - 1) + 2 * H(xi - 1, yi) + H(xi - 1, yi + 1));
+        float dy = (H(xi - 1, yi + 1) + 2 * H(xi, yi + 1) + H(xi + 1, yi + 1)) - (H(xi - 1, yi - 1) + 2 * H(xi, yi - 1) + H(xi + 1, yi - 1));
+        float nx = -dx * k, ny = -dy * k, l = 1.0f / sqrtf(nx * nx + ny * ny + 1);
+        uint8_t *o = n.p + ((size_t)y * w + x) * 4;
+        o[2] = (uint8_t)(nx * l * 127.5f + 127.5f);
+        o[1] = (uint8_t)(ny * l * 127.5f + 127.5f);
+        o[0] = (uint8_t)(l * 127.5f + 127.5f);
+        o[3] = 255;
+    }
+#undef H
+    free(hg); free(lo); free(tmp);
+    return n;
+}
+
+/* fmt: 1 BC1, 3 BC3, 5 BC5 (normal: x from R, y from G) */
+static int write_dds(const char *path, Img level0, int fmt)
+{
+    FILE *f;
+    unsigned mips = 1, w = level0.w, h = level0.h, lv;
+    uint32_t hdr[32];
+    Img cur = level0;
+    while ((w >> mips) || (h >> mips)) mips++;
+    memset(hdr, 0, sizeof hdr);
+    hdr[0] = 0x20534444;                         /* "DDS " */
+    hdr[1] = 124; hdr[2] = 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000 | 0x80000;
+    hdr[3] = h; hdr[4] = w;
+    hdr[5] = ((w + 3) / 4) * ((h + 3) / 4) * (fmt == 1 ? 8 : 16);
+    hdr[7] = mips;
+    hdr[19] = 32; hdr[20] = 0x4;
+    hdr[21] = fmt == 1 ? 0x31545844 : fmt == 3 ? 0x35545844 : 0x32495441;   /* DXT1, DXT5, ATI2 */
+    hdr[27] = 0x1000 | 0x400000 | 0x8;
+    f = fopen(path, "wb");
+    if (!f) return 0;
+    fwrite(hdr, 4, 32, f);
+    for (lv = 0; lv < mips; lv++) {
+        unsigned bx, by, bw = (cur.w + 3) / 4, bh = (cur.h + 3) / 4;
+        for (by = 0; by < bh; by++) for (bx = 0; bx < bw; bx++) {
+            uint8_t blk[64], out[16];
+            int t;
+            for (t = 0; t < 16; t++) {
+                unsigned px = bx * 4 + (t & 3), py = by * 4 + (t >> 2);
+                const uint8_t *q;
+                if (px >= cur.w) px = cur.w - 1;
+                if (py >= cur.h) py = cur.h - 1;
+                q = cur.p + ((size_t)py * cur.w + px) * 4;
+                if (fmt == 5) { blk[t * 2] = q[2]; blk[t * 2 + 1] = q[1]; }
+                else { blk[t * 4] = q[2]; blk[t * 4 + 1] = q[1]; blk[t * 4 + 2] = q[0]; blk[t * 4 + 3] = q[3]; }
+            }
+            if (fmt == 5) stb_compress_bc5_block(out, blk);
+            else stb_compress_dxt_block(out, blk, fmt == 3, STB_DXT_HIGHQUAL);
+            fwrite(out, 1, fmt == 1 ? 8 : 16, f);
+        }
+        if (lv + 1 < mips) {
+            Img nx = downsample(&cur);
+            if (cur.p != level0.p) free(cur.p);
+            if (!nx.p) { fclose(f); return 0; }
+            if (fmt == 5) {   /* keep normals unit length down the chain */
+                size_t i;
+                for (i = 0; i < (size_t)nx.w * nx.h; i++) {
+                    uint8_t *q = nx.p + i * 4;
+                    float a = q[2] / 127.5f - 1, b = q[1] / 127.5f - 1, c = q[0] / 127.5f - 1, l = sqrtf(a * a + b * b + c * c);
+                    if (l > 1e-4f) { q[2] = (uint8_t)(a / l * 127.5f + 127.5f); q[1] = (uint8_t)(b / l * 127.5f + 127.5f); q[0] = (uint8_t)(c / l * 127.5f + 127.5f); }
+                }
+            }
+            cur = nx;
+        }
+    }
+    if (cur.p != level0.p) free(cur.p);
+    return fclose(f) == 0;
+}
+
+static unsigned g_pk_done, g_pk_skip, g_pk_bad;
+
+static int newer(const char *a, const char *b)   /* is a newer than b? */
+{
+    WIN32_FILE_ATTRIBUTE_DATA fa, fb;
+    if (!GetFileAttributesExA(a, GetFileExInfoStandard, &fa) || !GetFileAttributesExA(b, GetFileExInfoStandard, &fb)) return 0;
+    return CompareFileTime(&fa.ftLastWriteTime, &fb.ftLastWriteTime) > 0;
+}
+
+static void pack_tree(const char *dir)
+{
+    char pat[MAX_PATH * 2], src[MAX_PATH * 2], dds[MAX_PATH * 2], nds[MAX_PATH * 2];
+    WIN32_FIND_DATAA fd;
+    HANDLE hf;
+    _snprintf(pat, sizeof pat, "%s\\*", dir); pat[sizeof pat - 1] = 0;
+    hf = FindFirstFileA(pat, &fd);
+    if (hf == INVALID_HANDLE_VALUE) return;
+    do {
+        size_t n = strlen(fd.cFileName);
+        if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
+        _snprintf(src, sizeof src, "%s\\%s", dir, fd.cFileName); src[sizeof src - 1] = 0;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { pack_tree(src); continue; }
+        if (n < 5 || _stricmp(fd.cFileName + n - 4, ".png") || (n > 6 && !_stricmp(fd.cFileName + n - 6, "_n.png"))) continue;
+        _snprintf(dds, sizeof dds, "%.*s.dds", (int)strlen(src) - 4, src); dds[sizeof dds - 1] = 0;
+        _snprintf(nds, sizeof nds, "%.*s_n.dds", (int)strlen(src) - 4, src); nds[sizeof nds - 1] = 0;
+        if (newer(dds, src)) { g_pk_skip++; continue; }
+        {
+            Img im;
+            int kind = kind_of(src), alpha = 0;
+            size_t i;
+            im.p = read_png(src, &im.w, &im.h);
+            if (!im.p) { g_pk_bad++; continue; }
+            for (i = 0; i < (size_t)im.w * im.h && !alpha; i++) if (im.p[i * 4 + 3] < 250) alpha = 1;
+            if (kind == KIND_HUMAN) soften(&im, 0.45f);
+            if (kind != KIND_FLAT) {
+                /* slopes: k for a 4x upscale; human skin only fine detail and gently */
+                Img nm = normal_map(&im, kind == KIND_HUMAN ? 1.5f : kind == KIND_CREATURE ? 7.0f : 5.0f, kind == KIND_HUMAN);
+                if (nm.p) { if (!write_dds(nds, nm, 5)) g_pk_bad++; free(nm.p); }
+            }
+            if (write_dds(dds, im, alpha ? 3 : 1)) g_pk_done++; else g_pk_bad++;
+            free(im.p);
+            if (g_pk_done && (g_pk_done % 100) == 0) printf("  %u packed\n", g_pk_done);
+        }
+    } while (FindNextFileA(hf, &fd));
+    FindClose(hf);
+}
+
 int main(int argc, char **argv)
 {
     size_t i;
     unsigned done = 0, skipped = 0, bad = 0, pad;
     int k;
+    if (argc >= 3 && !_stricmp(argv[1], "pack")) {
+        CoInitializeEx(NULL, COINIT_MULTITHREADED);
+        if (FAILED(CoCreateInstance(&k_clsid_wic, NULL, CLSCTX_INPROC_SERVER, &k_iid_wicfactory, (void **)&g_wic))) return 1;
+        printf("Packing %s (BC-compressed textures and normal maps)...\n", argv[2]);
+        pack_tree(argv[2]);
+        printf("Done: %u packed, %u already packed, %u not readable\n", g_pk_done, g_pk_skip, g_pk_bad);
+        return 0;
+    }
     if (argc < 5 || (_stricmp(argv[1], "extract") && _stricmp(argv[1], "crop"))) {
         printf("avp2m_textures extract <output folder> <pad> <AVP2 folder> [Primal Hunt folder]\n"
                "avp2m_textures crop <upscaled folder> <output folder> <scale> <pad>\n");

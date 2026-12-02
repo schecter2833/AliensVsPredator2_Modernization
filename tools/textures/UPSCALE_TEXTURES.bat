@@ -57,7 +57,7 @@ if not exist "%TOOLS%\realesrgan-ncnn-vulkan.exe" (
 
 rem --- 1. textures out of the archives ---
 echo.
-echo Step 1 of 3: extracting the textures...
+echo Step 1 of 4: extracting the textures...
 if defined PHDIR (
     "%~dp0avp2m_textures.exe" extract "%WORK%\src" %PAD% "%AVP2DIR%" "%PHDIR%" || goto :fail
 ) else (
@@ -66,14 +66,19 @@ if defined PHDIR (
 
 rem --- 2. upscale, folder by folder (a finished folder is marked and skipped next time) ---
 echo.
-echo Step 2 of 3: upscaling with %MODEL% (this is the long part)...
+echo Step 2 of 4: upscaling with %MODEL% (this is the long part)...
 call :upfolder "%WORK%\src"
 for /d /r "%WORK%\src" %%d in (*) do call :upfolder "%%d"
 
 rem --- 3. cut the wrapped edges off and write mods\textures ---
 echo.
-echo Step 3 of 3: writing mods\textures...
+echo Step 3 of 4: writing mods\textures...
 "%~dp0avp2m_textures.exe" crop "%WORK%\up" "%~dp0mods\textures" %SCALE% %PAD% || goto :fail
+
+rem --- 4. compress for the GPU (the 32-bit game runs out of memory on uncompressed 4x textures) ---
+echo.
+echo Step 4 of 4: compressing and making normal maps...
+"%~dp0avp2m_textures.exe" pack "%~dp0mods\textures" || goto :fail
 
 echo.
 echo Done. The game uses mods\textures automatically ^(console: avp2m_texmods 0 turns it off^).
