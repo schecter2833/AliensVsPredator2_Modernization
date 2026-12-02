@@ -177,6 +177,7 @@ typedef struct RTexture {
     ID3D11ShaderResourceView *srv;
     ID3D11Texture2D *ntex;           /* normal map (texture mods), or NULL: the flat one is bound */
     ID3D11ShaderResourceView *nsrv;
+    float gloss, gpow;               /* wet sheen of this skin (aliens, predators), by its name */
     uint32_t w, h;                   /* uploaded size (top mip the engine gave us) */
     uint32_t bw, bh;                 /* DTX base size; larger when detail settings drop top mips */
     void *shared;                    /* engine SharedTexture */
@@ -425,7 +426,7 @@ static int cvar_int(const char *name, int def)
 static const char k_hlsl3d[] =
     "cbuffer C : register(b0) { float4x4 vp; float4 lmscale; };\n"
     "Texture2D t : register(t0); Texture2D lm : register(t1); Texture2D nm : register(t2);\n"
-    "cbuffer ML : register(b3) { float4 mld; };\n"
+    "cbuffer ML : register(b3) { float4 mld; float4 msp; float4 mcam; };\n"
     "SamplerState s : register(s0); SamplerState sl : register(s1);\n"
     "struct VI { float3 p : POSITION; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; };\n"
     "struct VO { float4 p : SV_Position; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 wp : TEXCOORD2; };\n"
@@ -503,6 +504,13 @@ static const char k_hlsl3d[] =
     "VO vs(VI i) { VO o; float4 p = float4(i.p, 1);\n"
     "  float3 wp = float3(dot(w0, p), dot(w1, p), dot(w2, p));\n"
     "  o.p = mul(float4(wp, 1), vp); o.uv = i.uv; o.luv = i.luv; o.c = i.c; o.wp = wp; return o; }\n"
+    /* wet sheen (avp2m_gloss): a highlight from the model's main light plus a rim at grazing angles, for
+       glossy skins (aliens, predators); msp.x strength, msp.y sharpness, mcam the camera */
+    "float3 sheen(float3 Nb, float3 wp, float3 lit) { if (msp.x <= 0) return float3(0, 0, 0);\n"
+    "  float3 V = normalize(mcam.xyz - wp); float3 L = mld.w > 0.001 ? mld.xyz : V; float3 H = normalize(L + V);\n"
+    "  float sp = pow(saturate(dot(Nb, H)), msp.y) * (mld.w > 0.001 ? 1.6 : 0.5);\n"
+    "  float rim = pow(1 - saturate(dot(Nb, V)), 4) * 0.35;\n"
+    "  return (sp + rim) * msp.x * (lit * 0.7 + 0.3 * dot(lit, 0.333)); }\n"
     "float4 shade(VO i, float4 c) {\n"
     "  float3 lmc = lm.Sample(sl, i.luv).rgb * lmscale.x * i.c.a;\n"
     "  float3 N = gN(i.wp), Nb = bumpN(N, i.wp, i.uv); float3 l = wlight(i, N, Nb);\n"
@@ -511,7 +519,7 @@ static const char k_hlsl3d[] =
     "  if (lmscale.y > 2.5) return float4(lmc, 1);\n"
     "  if (lmscale.y > 1.5) return float4(i.c.rgb, 1);\n"
     "  if (lmscale.y > 0.5) return float4(saturate(l), 1);\n"
-    "  float3 o = c.rgb * l; return float4(post(fogit(lmscale.z > 0.5 ? o : saturate(o), i.wp)), 1); }\n"
+    "  float3 o = c.rgb * l + sheen(Nb, i.wp, l); return float4(post(fogit(lmscale.z > 0.5 ? o : saturate(o), i.wp)), 1); }\n"
     "float4 ps(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.5); return shade(i, c); }\n"
     "float4 ps_nc(VO i) : SV_Target { return shade(i, t.Sample(s, i.uv)); }\n"
     "float4 ps_fb(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); float4 o = shade(i, c);\n"
@@ -534,7 +542,8 @@ static const char k_hlsl3d[] =
     "  if (wf.w > 0.5) o.rgb = wf.z > 1.5 ? o.rgb : (wf.z > 0.5 ? o.rgb * lsc.rgb : post(o.rgb));\n"
     "  return o; }\n"
     "float4 ps_mdl(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); float3 N = gN(i.wp);\n"
-    "  float ml = dot(i.c.rgb, 0.333); float3 o = c.rgb * i.c.rgb * bumpg(N, bumpN(N, i.wp, i.uv), sgrad(N, i.wp, ddx(ml), ddy(ml)), ml);\n"
+    "  float ml = dot(i.c.rgb, 0.333); float3 Nb = bumpN(N, i.wp, i.uv);\n"
+    "  float3 o = c.rgb * i.c.rgb * bumpg(N, Nb, sgrad(N, i.wp, ddx(ml), ddy(ml)), ml) + sheen(Nb, i.wp, i.c.rgb) * c.a;\n"
     "  return float4(post(fogit(lmscale.z > 0.5 ? o : saturate(o), i.wp)), c.a * i.c.a); }\n";
 
 static const char k_hlsl[] =
@@ -721,6 +730,7 @@ static int create_objects(void)
     if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cbdl))) return 0;
     bd.ByteWidth = 16;
     ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cb_tm);
+    bd.ByteWidth = 48;   /* mld, msp, mcam */
     ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cbml);
     memset(&bd, 0, sizeof bd);
     bd.ByteWidth = sizeof(WVertex) * 6 * MAX_SPRITES;
@@ -1421,6 +1431,24 @@ static void replace_from_mods(RTexture *rt)
     avp2m_texmod_free(&img);
 }
 
+/* Wet, glossy skins by name: aliens (chitin), predators (skin and armour). */
+static void set_gloss(RTexture *rt)
+{
+    const char *nm = tex_filename(rt);
+    char up[300];
+    size_t i;
+    if (!nm) return;
+    for (i = 0; nm[i] && i < sizeof up - 1; i++) up[i] = (char)toupper((unsigned char)nm[i]);
+    up[i] = 0;
+    if (!strstr(up, "SKINS\\")) return;
+    if (strstr(up, "ALIEN") || strstr(up, "DRONE") || strstr(up, "RUNNER") || strstr(up, "PRAETORIAN") || strstr(up, "QUEEN") ||
+        strstr(up, "EMPERESS") || strstr(up, "HUGGER") || strstr(up, "BRSTR") || strstr(up, "WARRIOR")) {
+        rt->gloss = 1.0f; rt->gpow = 48;
+    } else if (strstr(up, "PRED")) {
+        rt->gloss = 0.45f; rt->gpow = 24;
+    }
+}
+
 static RTexture *create_texture(void *shared)
 {
     const uint8_t *td;
@@ -1658,6 +1686,7 @@ static RTexture *create_texture(void *shared)
         rt->cut50 = ntot ? (uint32_t)(nc50 * 100 / ntot) : 0;
     }
     rt->shared = shared;
+    set_gloss(rt);
     replace_from_mods(rt);
     rt->next = g_textures;
     g_textures = rt;
@@ -3195,17 +3224,24 @@ static uint32_t g_nvis_objs, g_nvis_seen;
 typedef const float *(__fastcall *PFN_NodeXforms)(void *self, void *edx);
 /* blend: 0 solid, 1 alpha (object alpha < 255), 2 additive (flags2 0x04) */
 typedef struct MdlDraw { RTexture *tex; RTexture *env; UINT first, count; int blend; int cull; float ld[4]; } MdlDraw;
+static float g_ml_cam[4];   /* camera position for the sheen, set with each scene */
+static int g_gloss = 100;   /* cvar avp2m_gloss: wet sheen strength in percent, 0 off */
 static int g_envmap = 1;   /* cvar avp2m_envmap: FLAG_ENVIRONMENTMAP models add their skin's linked environment texture */
 
 /* b3 for the 3D pixel shaders: a model's main light direction (w: its share of the light), or zero for
    level surfaces, which take theirs from the lightmap. */
-static void set_model_light(const float *ld)
+static void set_model_light(const float *ld, const RTexture *tex)
 {
     static const float zero[4] = { 0, 0, 0, 0 };
     D3D11_MAPPED_SUBRESOURCE m;
     if (!g_cbml) return;
     if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_cbml, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-        memcpy(m.pData, ld ? ld : zero, 16);
+        float *o = (float *)m.pData;
+        memcpy(o, ld ? ld : zero, 16);
+        o[4] = tex && ld ? tex->gloss * (float)g_gloss / 100.0f : 0;
+        o[5] = tex && tex->gpow > 0 ? tex->gpow : 32;
+        o[6] = o[7] = 0;
+        memcpy(o + 8, g_ml_cam, 16);
         ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cbml, 0);
     }
     ID3D11DeviceContext_PSSetConstantBuffers(g_ctx, 3, 1, &g_cbml);
@@ -3983,12 +4019,12 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             ID3D11DeviceContext_PSSetShader(g_ctx, envon ? g_ps_mse : (g_ps_ms ? g_ps_ms : g_ps3d), NULL, 0);
         }
         ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 3, srv);
-        set_model_light(list[i].ld);
+        set_model_light(list[i].ld, list[i].tex);
         ID3D11DeviceContext_Draw(g_ctx, list[i].count, list[i].first);
     }
     ID3D11DeviceContext_PSSetShader(g_ctx, g_ps3d, NULL, 0);
     if (rcull) ID3D11DeviceContext_RSSetState(g_ctx, g_rast);
-    set_model_light(NULL);
+    set_model_light(NULL, NULL);
     if (ntrans) {   /* translucent and additive models: after the solid ones, depth test without writes */
         int cur = -1;
         static int tlog;
@@ -4005,14 +4041,14 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             srv[1] = g_white_srv;
             srv[2] = list[i].tex && list[i].tex->nsrv ? list[i].tex->nsrv : g_flatn_srv;
             ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 3, srv);
-            set_model_light(list[i].ld);
+            set_model_light(list[i].ld, list[i].tex);
             ID3D11DeviceContext_Draw(g_ctx, list[i].count, list[i].first);
         }
         ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_on, 0);
         ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
         ID3D11DeviceContext_PSSetShader(g_ctx, g_ps3d, NULL, 0);
         if (tlog < 5) { rlog("models: %lu translucent or additive pieces", (unsigned long)ntrans); tlog++; }
-        set_model_light(NULL);
+        set_model_light(NULL, NULL);
     }
 }
 
@@ -5168,6 +5204,8 @@ static void render_world(const uint8_t *sd)
         if (now - last > 500) {
             float sc = (float)cvar_int("avp2m_lmscale", 100) / 100.0f;
             g_normals = cvar_int("avp2m_normals", 100);
+            g_gloss = cvar_int("avp2m_gloss", 100);
+            if (g_gloss < 0) g_gloss = 0;
             if (g_normals < 0) g_normals = 0;
             if (g_normals > 400) g_normals = 400;
             g_lmscale = (sc > 0.05f && sc < 8.0f) ? sc : 1.0f;
@@ -5313,8 +5351,9 @@ static void render_world(const uint8_t *sd)
     {
         ID3D11Buffer *pcbs[3] = { g_cb3d, g_cbw, g_cbdl };
         ID3D11DeviceContext_PSSetConstantBuffers(g_ctx, 0, 3, pcbs);
-        set_model_light(NULL);
+        set_model_light(NULL, NULL);
     }
+    g_ml_cam[0] = pos[0]; g_ml_cam[1] = pos[1]; g_ml_cam[2] = pos[2];
     write_dlights(pos, 0);
     {
         ID3D11SamplerState *ss[2] = { g_samp_wrap, g_samp_linear };
