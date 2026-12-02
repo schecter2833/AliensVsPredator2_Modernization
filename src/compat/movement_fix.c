@@ -46,12 +46,16 @@ struct MoveSites {
     uint32_t bounce;                       /* fld dword [225.0] / fdiv st(5) */
     uint32_t spark;                        /* call rand, then cdq / mov ecx,10 / idiv / inc edx / cmp edx,1 */
 };
-static const struct MoveSites k_move[2] = {
+static const struct MoveSites k_move[3] = {
     /* AVP2 1.0.9.6 cshell.dll (preferred base 0x10000000) */
     { 0x00069033, 0x000692A8, 0x0006E34B, 0x0006E6E2, 0x85C, 0x00072A75, 0x000F3BB4 },
     /* Primal Hunt cshell.dll */
     { 0x0006DEC3, 0x0006E138, 0x0007328B, 0x00073622, 0x89C, 0x00077B75, 0x001032F4 },
+    /* AVP2 with the community AVP2P5.REZ, which carries its own cshell.dll build (preferred base 0x12000000) */
+    { 0x00069943, 0x00069BB8, 0x0006EC9E, 0x0006F032, 0x85C, 0x00073395, 0x00102104 },
 };
+/* Rows to try for each engine build, in order: AVP2's stock cshell.dll, then AVP2P5.REZ's. */
+static const int k_move_rows[2][3] = { { 0, 2, -1 }, { 1, -1, -1 } };
 
 volatile int32_t g_m14_on;          /* read by the thunks */
 int32_t g_m14_ft;                   /* frame-time offset for this build */
@@ -114,10 +118,11 @@ static int site_ok(uint8_t *b, uint32_t rva, uint8_t modrm, float want, DWORD si
    and "fsubr dword [1.0]" 15 bytes before it. */
 static int damp_ok(uint8_t *b, uint32_t rva, float want, DWORD size)
 {
-    static const uint8_t pre[5] = { 0x6A, 0x00, 0x52, 0x8B, 0xCE };
+    /* push 0 / push edx (push ecx in AVP2P5.REZ's build) / mov ecx,esi; the thunks keep all three registers */
     uint8_t *c = b + rva;
     float one;
-    if (!site_ok(b, rva, 0x0D, want, size) || memcmp(c - 5, pre, 5) != 0) return 0;
+    if (!site_ok(b, rva, 0x0D, want, size)) return 0;
+    if (c[-5] != 0x6A || c[-4] != 0x00 || (c[-3] != 0x52 && c[-3] != 0x51) || c[-2] != 0x8B || c[-1] != 0xCE) return 0;
     if (c[-15] != 0xD8 || c[-14] != 0x2D) return 0;
     memcpy(&one, (void *)(uintptr_t)*(uint32_t *)(c - 13), 4);
     return one == 1.0f;
@@ -212,9 +217,16 @@ int avp2m_movement_fix(int on, void (*log)(const char *))
         IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + d->e_lfanew);
         size = nt->OptionalHeader.SizeOfImage;
     }
-    s = &k_move[ex];
-    if (!site_ok(b, s->stop, 0x1D, 9.0f, size) || !site_ok(b, s->move, 0x1D, 0.01f, size)
-        || !damp_ok(b, s->crouch, 0.5f, size) || !damp_ok(b, s->ladder, 0.75f, size)) {
+    s = NULL;
+    {
+        int r;
+        for (r = 0; r < 3 && k_move_rows[ex][r] >= 0; r++) {
+            const struct MoveSites *t = &k_move[k_move_rows[ex][r]];
+            if (site_ok(b, t->stop, 0x1D, 9.0f, size) && site_ok(b, t->move, 0x1D, 0.01f, size)
+                && damp_ok(b, t->crouch, 0.5f, size) && damp_ok(b, t->ladder, 0.75f, size)) { s = t; break; }
+        }
+    }
+    if (!s) {
         if (log) log("movement amounts per 60th of a second (M-14): cshell.dll code not recognised, not applied");
         return 0;
     }

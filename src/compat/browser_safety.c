@@ -30,10 +30,12 @@
 #define RING 32
 
 struct BrowserSites { uint32_t getstr, getint; };
-static const struct BrowserSites k_browser[2] = {
+static const struct BrowserSites k_browser[3] = {
     { 0x0013E5C0, 0x0013E680 },   /* AVP2 1.0.9.6 cshell.dll */
     { 0x0013B670, 0x0013B730 },   /* Primal Hunt cshell.dll */
+    { 0x00153090, 0x00153150 },   /* AVP2 with the community AVP2P5.REZ (its own cshell.dll build) */
 };
+static const int k_browser_rows[2][2] = { { 0, 2 }, { 1, -1 } };
 /* push ebx / push esi / push edi / mov edi,[esp+0x14] / mov esi,<key>; then the inlined strcmp */
 static const uint8_t k_prologue[8] = { 0x53, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x14, 0xBE };
 static const uint8_t k_after[6] = { 0x8B, 0xC7, 0x8A, 0x10, 0x8A, 0x1E };
@@ -121,10 +123,17 @@ void avp2m_browser_safety(int on, void (*log)(const char *))
     m = GetModuleHandleA("cshell.dll");
     if (!m) return;
     b = (uint8_t *)m;
-    fs = b + k_browser[ex].getstr;
-    fi = b + k_browser[ex].getint;
-    if (!IsBadReadPtr(fs, 5) && fs[0] == 0xE9 && fs + 5 + *(int32_t *)(fs + 1) == (uint8_t *)my_getstr) return;   /* done */
-    if (!site_ok(fs, "hostaddr") || !site_ok(fi, "ping")) {
+    {
+        int r, found = 0;
+        for (r = 0; r < 2 && k_browser_rows[ex][r] >= 0; r++) {
+            fs = b + k_browser[k_browser_rows[ex][r]].getstr;
+            fi = b + k_browser[k_browser_rows[ex][r]].getint;
+            if (!IsBadReadPtr(fs, 5) && fs[0] == 0xE9 && fs + 5 + *(int32_t *)(fs + 1) == (uint8_t *)my_getstr) return;   /* done */
+            if (site_ok(fs, "hostaddr") && site_ok(fi, "ping")) { found = 1; break; }
+        }
+        if (!found) fs = NULL;
+    }
+    if (!fs) {
         if (log && told != m) log("browser safety: GameSpy value functions not recognised (replaced by a patch?), not applied");
         told = m;
         return;

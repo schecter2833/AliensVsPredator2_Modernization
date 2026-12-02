@@ -104,21 +104,29 @@ def check_cshell(game, ex, cs):
               if e.dll.lower() == b'kernel32.dll' for i in e.imports)
     report(game, 'game clock: cshell imports GetTickCount', imp)
     # browser safety: the GameSpy SDK's ServerGetStringValue / ServerGetIntValue
-    rows = c_hex_rows(src('browser_safety.c'), 'k_browser')[ex]
-    for rva, key in zip(rows, (b'hostaddr', b'ping')):
+    # rows per engine build: AVP2 tries its stock cshell.dll, then the one in the community AVP2P5.REZ
+    alt = [0, 2] if ex == 0 else [1]
+    def gs_ok(rva, key):
         f = cs.at(b + rva, 18)
-        ok = len(f) == 18 and f[:8] == bytes.fromhex('5356578b7c2414be') and f[12:18] == bytes.fromhex('8bc78a108a1e') \
+        return len(f) == 18 and f[:8] == bytes.fromhex('5356578b7c2414be') and f[12:18] == bytes.fromhex('8bc78a108a1e') \
             and cs.at(struct.unpack('<I', f[8:12])[0], len(key) + 1) == key + b'\0'
-        report(game, 'browser safety: ServerGet%sValue' % ('String' if key == b'hostaddr' else 'Int'), ok, hex(b + rva))
+    allrows = c_hex_rows(src('browser_safety.c'), 'k_browser')
+    rows = next((allrows[i] for i in alt if gs_ok(allrows[i][0], b'hostaddr')), allrows[alt[0]])
+    for rva, key in zip(rows, (b'hostaddr', b'ping')):
+        report(game, 'browser safety: ServerGet%sValue' % ('String' if key == b'hostaddr' else 'Int'), gs_ok(rva, key), hex(b + rva))
     # M-14 movement and effects
-    mv = c_hex_rows(src('movement_fix.c'), 'k_move')[ex]
+    mvall = c_hex_rows(src('movement_fix.c'), 'k_move')
+    def stop_ok(r):
+        c = cs.at(b + r[0], 6)
+        return len(c) == 6 and c[0] == 0xD8 and c[1] == 0x1D and cs.f32(struct.unpack('<I', c[2:6])[0]) == 9.0
+    mv = next((mvall[i] for i in alt if stop_ok(mvall[i])), mvall[alt[0]])
     stop, move, crouch, ladder, ft, bounce, spark = mv
     def site(rva, modrm, want):
         c = cs.at(b + rva, 6)
         return len(c) == 6 and c[0] == 0xD8 and c[1] == modrm and cs.f32(struct.unpack('<I', c[2:6])[0]) == want
     def damp(rva, want):
         c = cs.at(b + rva - 15, 21)
-        return site(rva, 0x0D, want) and c[10:15] == b'\x6a\x00\x52\x8b\xce' and c[0:2] == b'\xd8\x2d' \
+        return site(rva, 0x0D, want) and c[10:15] in (b'\x6a\x00\x52\x8b\xce', b'\x6a\x00\x51\x8b\xce') and c[0:2] == b'\xd8\x2d' \
             and cs.f32(struct.unpack('<I', c[2:6])[0]) == 1.0
     f001 = struct.unpack('<f', struct.pack('<f', 0.01))[0]
     report(game, 'M-14 stop speed (fcomp 9.0)', site(stop, 0x1D, 9.0), hex(b + stop))
