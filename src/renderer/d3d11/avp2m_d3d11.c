@@ -391,7 +391,7 @@ static ID3D11Buffer *g_mdl_vb, *g_mdl_cvb;
 static ID3D11InputLayout  *g_layout3d;
 static ID3D11InputLayout  *g_layout_pn;          /* model smoothing: g_layout3d plus a NORMAL stream */
 static ID3D11VertexShader *g_vs_pn;
-static ID3D11HullShader   *g_hs_pn;
+static ID3D11HullShader   *g_hs_pn, *g_hs_pn_ccw;   /* output winding: the models' own (cw), or flipped (avp2m_smoothwind 1) */
 static ID3D11DomainShader *g_ds_pn;
 static ID3D11Buffer       *g_cbpn;               /* b4: pnp, pcam */
 static ID3D11Buffer       *g_mdl_nvb;            /* model normals (welded by position), 12 bytes a vertex */
@@ -469,6 +469,9 @@ static const char k_hlsl_pn[] =
     "[domain(\"tri\")] [partitioning(\"fractional_odd\")] [outputtopology(\"triangle_cw\")] [outputcontrolpoints(3)]\n"
     "[patchconstantfunc(\"pcf\")] [maxtessfactor(16.0)]\n"
     "CP hs_pn(InputPatch<CP, 3> ip, uint id : SV_OutputControlPointID) { return ip[id]; }\n"
+    "[domain(\"tri\")] [partitioning(\"fractional_odd\")] [outputtopology(\"triangle_ccw\")] [outputcontrolpoints(3)]\n"
+    "[patchconstantfunc(\"pcf\")] [maxtessfactor(16.0)]\n"
+    "CP hs_pn_ccw(InputPatch<CP, 3> ip, uint id : SV_OutputControlPointID) { return ip[id]; }\n"
     "[domain(\"tri\")] VO ds_pn(PC pc, float3 bc : SV_DomainLocation, const OutputPatch<CP, 3> cp) {\n"
     "  float w = bc.x, u = bc.y, v = bc.z; VO o;\n"
     "  float3 p = cp[0].wp * w * w * w + cp[1].wp * u * u * u + cp[2].wp * v * v * v\n"
@@ -765,6 +768,13 @@ static int create_shaders(void)
             if (SUCCEEDED(h2)) h2 = compile(k_hlsl_pn, sizeof(k_hlsl_pn) - 1, "avp2mpn", NULL, NULL, "ds_pn", "ds_5_0", 0, 0, &pd, &err);
             if (SUCCEEDED(h2)) h2 = ID3D11Device_CreateVertexShader(g_dev, ID3D10Blob_GetBufferPointer(pv), ID3D10Blob_GetBufferSize(pv), NULL, &g_vs_pn);
             if (SUCCEEDED(h2)) h2 = ID3D11Device_CreateHullShader(g_dev, ID3D10Blob_GetBufferPointer(ph), ID3D10Blob_GetBufferSize(ph), NULL, &g_hs_pn);
+            if (SUCCEEDED(h2)) {
+                ID3DBlob *pc = NULL;
+                if (SUCCEEDED(compile(k_hlsl_pn, sizeof(k_hlsl_pn) - 1, "avp2mpn", NULL, NULL, "hs_pn_ccw", "hs_5_0", 0, 0, &pc, &err))) {
+                    ID3D11Device_CreateHullShader(g_dev, ID3D10Blob_GetBufferPointer(pc), ID3D10Blob_GetBufferSize(pc), NULL, &g_hs_pn_ccw);
+                    ID3D10Blob_Release(pc);
+                }
+            }
             if (SUCCEEDED(h2)) h2 = ID3D11Device_CreateDomainShader(g_dev, ID3D10Blob_GetBufferPointer(pd), ID3D10Blob_GetBufferSize(pd), NULL, &g_ds_pn);
             if (SUCCEEDED(h2)) h2 = ID3D11Device_CreateInputLayout(g_dev, ilp, 5, ID3D10Blob_GetBufferPointer(pv), ID3D10Blob_GetBufferSize(pv), &g_layout_pn);
             if (FAILED(h2)) {
@@ -1154,6 +1164,7 @@ static void release_device(void)
     SAFE_RELEASE(g_layout_pn, ID3D11InputLayout);
     SAFE_RELEASE(g_vs_pn, ID3D11VertexShader);
     SAFE_RELEASE(g_hs_pn, ID3D11HullShader);
+    SAFE_RELEASE(g_hs_pn_ccw, ID3D11HullShader);
     SAFE_RELEASE(g_ds_pn, ID3D11DomainShader);
     SAFE_RELEASE(g_ds_test, ID3D11DepthStencilState);
     SAFE_RELEASE(g_vs3d, ID3D11VertexShader);
@@ -3616,7 +3627,7 @@ static void set_pn(int on)
         ID3D11DeviceContext_IASetInputLayout(g_ctx, g_layout_pn);
         ID3D11DeviceContext_IASetVertexBuffers(g_ctx, 2, 1, &nvb, &st, &off);
         ID3D11DeviceContext_VSSetShader(g_ctx, g_vs_pn, NULL, 0);
-        ID3D11DeviceContext_HSSetShader(g_ctx, g_hs_pn, NULL, 0);
+        ID3D11DeviceContext_HSSetShader(g_ctx, cvar_int("avp2m_smoothwind", 0) && g_hs_pn_ccw ? g_hs_pn_ccw : g_hs_pn, NULL, 0);
         ID3D11DeviceContext_DSSetShader(g_ctx, g_ds_pn, NULL, 0);
         ID3D11DeviceContext_HSSetConstantBuffers(g_ctx, 4, 1, &g_cbpn);
         ID3D11DeviceContext_DSSetConstantBuffers(g_ctx, 0, 1, &g_cb3d);
@@ -4256,7 +4267,6 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 3, srv);
         set_model_light(list[i].ld, list[i].tex);
         if (list[i].pn != pnon) { pnon = list[i].pn; set_pn(pnon); }
-        if (pnon && rcull) { rcull = 0; ID3D11DeviceContext_RSSetState(g_ctx, g_rast); }   /* the patches' own winding: no culling */
         ID3D11DeviceContext_Draw(g_ctx, list[i].count, list[i].first);
     }
     if (pnon) { pnon = 0; set_pn(0); }
