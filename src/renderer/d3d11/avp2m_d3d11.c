@@ -162,6 +162,7 @@ static ID3D11ShaderResourceView *g_white_srv;
 static ID3D11Texture2D *g_flatn_tex;          /* 1x1 straight-out normal (128,128,255) */
 static ID3D11ShaderResourceView *g_flatn_srv;
 static int g_normals = 100;                     /* cvar avp2m_normals: normal map strength in percent, 0 off */
+static int g_normals_off;                       /* toggled with avp2m_normalskey (default "/") */
 
 static UINT g_vb_pos;                          /* in vertices */
 
@@ -178,6 +179,7 @@ typedef struct RTexture {
     ID3D11Texture2D *ntex;           /* normal map (texture mods), or NULL: the flat one is bound */
     ID3D11ShaderResourceView *nsrv;
     float gloss, gpow, gmode;        /* sheen of this skin by its name: mode 1 wet (aliens), 2 metal and skin (predators) */
+    float relief;                    /* normal-map strength for this skin (0: the default 1) */
     uint32_t w, h;                   /* uploaded size (top mip the engine gave us) */
     uint32_t bw, bh;                 /* DTX base size; larger when detail settings drop top mips */
     void *shared;                    /* engine SharedTexture */
@@ -467,7 +469,7 @@ static const char k_hlsl3d[] =
     "  return saturate(1 - (mx - mn) / max(mx, 0.05) * 3.5) * saturate((dot(alb, 0.333) - 0.18) * 4); }\n"
     /* metal (predator armour and mask, marine gear) gets a smoother surface than skin: a quarter of the relief;
        aliens 1.75 times as much as other surfaces */
-    "float bumpk(float3 alb) { return msp.z > 1.5 ? 1 - 0.75 * metalof(alb) : (msp.z > 0.5 ? 1.75 : 1); }\n"
+    "float bumpk(float3 alb) { return (msp.z > 1.5 ? 1 - 0.75 * metalof(alb) : (msp.z > 0.5 ? 1.75 : 1)) * (mcam.w > 0 ? mcam.w : 1); }\n"
     "float3 bumpNk(float3 N, float3 wp, float2 uv, float k) { if (lmscale.w <= 0) return N;\n"
     "  float2 mxy = nm.Sample(s, uv).xy * 2 - 1; float3 m = float3(mxy * lmscale.w * k, sqrt(saturate(1 - dot(mxy, mxy))));\n"
     "  float3 dp1 = ddx(wp), dp2 = ddy(wp); float2 du1 = ddx(uv), du2 = ddy(uv);\n"
@@ -1463,6 +1465,7 @@ static void set_gloss(RTexture *rt)
     for (i = 0; nm[i] && i < sizeof up - 1; i++) up[i] = (char)toupper((unsigned char)nm[i]);
     up[i] = 0;
     if (!strstr(up, "SKINS\\")) return;
+    if (strstr(up, "EGG")) { rt->relief = 0.3f; return; }   /* the eggs: smooth, leathery */
     if (strstr(up, "ALIEN") || strstr(up, "DRONE") || strstr(up, "RUNNER") || strstr(up, "PRAETORIAN") || strstr(up, "QUEEN") ||
         strstr(up, "EMPERESS") || strstr(up, "HUGGER") || strstr(up, "BRSTR") || strstr(up, "WARRIOR")) {
         rt->gloss = 1.35f; rt->gpow = 48; rt->gmode = 1;
@@ -3268,6 +3271,7 @@ static void set_model_light(const float *ld, const RTexture *tex)
         o[6] = tex ? tex->gmode : 0;
         o[7] = ld ? ld[4] : 0;   /* 1: the second texture coordinates carry the smooth normal */
         memcpy(o + 8, g_ml_cam, 16);
+        o[11] = tex && tex->relief > 0 ? tex->relief : 1;
         memcpy(o + 12, g_ml_cr, 16);
         memcpy(o + 16, g_ml_cu, 16);
         ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cbml, 0);
@@ -4828,7 +4832,7 @@ static void write_camera(const float *pos, const float *rot, float xfov, float y
         float *o = (float *)map.pData;
         int i, j;
         for (i = 0; i < 4; i++) for (j = 0; j < 4; j++) o[i * 4 + j] = m[j * 4 + i];
-        o[16] = g_lmscale * g_lm_sat; o[17] = (float)g_lmdebug; o[18] = hdr_on ? 1.0f : 0.0f; o[19] = (float)g_normals / 100.0f;
+        o[16] = g_lmscale * g_lm_sat; o[17] = (float)g_lmdebug; o[18] = hdr_on ? 1.0f : 0.0f; o[19] = g_normals_off ? 0.0f : (float)g_normals / 100.0f;
         ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cb3d, 0);
     }
 }
@@ -6827,6 +6831,16 @@ static void present_frame(void)
     flush_batch();
     ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &none);
 
+    {   /* avp2m_normalskey (virtual-key code, default 191: the "/ ?" key on US keyboards; 0 disables) turns the
+           normal maps off and on, to compare */
+        static int nkey = -1, nheld;
+        static DWORD lastn;
+        DWORD now = GetTickCount();
+        if (nkey < 0 || now - lastn > 2000) { nkey = cvar_int("avp2m_normalskey", 191); lastn = now; }
+        if (nkey > 0 && nkey < 256 && g_hwnd && GetForegroundWindow() == g_hwnd && (GetAsyncKeyState(nkey) & 0x8000)) {
+            if (!nheld) { nheld = 1; g_normals_off = !g_normals_off; rlog("normal maps %s (avp2m_normalskey)", g_normals_off ? "off" : "on"); }
+        } else nheld = 0;
+    }
     {   /* Burst screenshots for bug reports: hold avp2m_burstkey (virtual-key code, default F11 = 122) while
            the game window has focus; saves the game image every avp2m_burstms (100) ms to avp2m_burst\\,
            numbered across the session, up to avp2m_burstmax (600) images. 0 disables. */
