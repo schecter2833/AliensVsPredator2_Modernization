@@ -177,7 +177,7 @@ typedef struct RTexture {
     ID3D11ShaderResourceView *srv;
     ID3D11Texture2D *ntex;           /* normal map (texture mods), or NULL: the flat one is bound */
     ID3D11ShaderResourceView *nsrv;
-    float gloss, gpow;               /* wet sheen of this skin (aliens, predators), by its name */
+    float gloss, gpow, gmode;        /* sheen of this skin by its name: mode 1 wet (aliens), 2 metal and skin (predators) */
     uint32_t w, h;                   /* uploaded size (top mip the engine gave us) */
     uint32_t bw, bh;                 /* DTX base size; larger when detail settings drop top mips */
     void *shared;                    /* engine SharedTexture */
@@ -506,11 +506,18 @@ static const char k_hlsl3d[] =
     "  o.p = mul(float4(wp, 1), vp); o.uv = i.uv; o.luv = i.luv; o.c = i.c; o.wp = wp; return o; }\n"
     /* wet sheen (avp2m_gloss): a highlight from the model's main light plus a rim at grazing angles, for
        glossy skins (aliens, predators); msp.x strength, msp.y sharpness, mcam the camera */
-    "float3 sheen(float3 Nb, float3 wp, float3 lit) { if (msp.x <= 0) return float3(0, 0, 0);\n"
+    /* msp.z 1: one wet material (aliens). 2: predators, metal and skin told apart per pixel by colour:
+       grey and fairly bright is armour (sharp highlight tinted by the metal), coloured is skin (soft sheen) */
+    "float3 sheen(float3 Nb, float3 wp, float3 lit, float3 alb) { if (msp.x <= 0) return float3(0, 0, 0);\n"
     "  float3 V = normalize(mcam.xyz - wp); float3 L = mld.w > 0.001 ? mld.xyz : V; float3 H = normalize(L + V);\n"
-    "  float sp = pow(saturate(dot(Nb, H)), msp.y) * (mld.w > 0.001 ? 1.6 : 0.5);\n"
-    "  float rim = pow(1 - saturate(dot(Nb, V)), 4) * 0.35;\n"
-    "  return (sp + rim) * msp.x * (lit * 0.7 + 0.3 * dot(lit, 0.333)); }\n"
+    "  float dl = mld.w > 0.001 ? 1.6 : 0.5; float nh = saturate(dot(Nb, H)); float fr = pow(1 - saturate(dot(Nb, V)), 4);\n"
+    "  float3 tint = lit * 0.7 + 0.3 * dot(lit, 0.333);\n"
+    "  if (msp.z < 1.5) return (pow(nh, msp.y) * dl + fr * 0.35) * msp.x * tint;\n"
+    "  float mx = max(alb.r, max(alb.g, alb.b)), mn = min(alb.r, min(alb.g, alb.b)), lu = dot(alb, 0.333);\n"
+    "  float metal = saturate(1 - (mx - mn) / max(mx, 0.05) * 3.5) * saturate((lu - 0.18) * 4);\n"
+    "  float3 m = pow(nh, 72) * dl * 2.2 * lerp(float3(1, 1, 1), alb / max(lu, 0.05), 0.6) + fr * 0.25;\n"
+    "  float3 k = (pow(nh, 18) * dl * 0.45 + fr * 0.2).xxx;\n"
+    "  return lerp(k, m, metal) * msp.x * tint; }\n"
     "float4 shade(VO i, float4 c) {\n"
     "  float3 lmc = lm.Sample(sl, i.luv).rgb * lmscale.x * i.c.a;\n"
     "  float3 N = gN(i.wp), Nb = bumpN(N, i.wp, i.uv); float3 l = wlight(i, N, Nb);\n"
@@ -519,7 +526,7 @@ static const char k_hlsl3d[] =
     "  if (lmscale.y > 2.5) return float4(lmc, 1);\n"
     "  if (lmscale.y > 1.5) return float4(i.c.rgb, 1);\n"
     "  if (lmscale.y > 0.5) return float4(saturate(l), 1);\n"
-    "  float3 o = c.rgb * l + sheen(Nb, i.wp, l); return float4(post(fogit(lmscale.z > 0.5 ? o : saturate(o), i.wp)), 1); }\n"
+    "  float3 o = c.rgb * l + sheen(Nb, i.wp, l, c.rgb); return float4(post(fogit(lmscale.z > 0.5 ? o : saturate(o), i.wp)), 1); }\n"
     "float4 ps(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); clip(c.a - 0.5); return shade(i, c); }\n"
     "float4 ps_nc(VO i) : SV_Target { return shade(i, t.Sample(s, i.uv)); }\n"
     "float4 ps_fb(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); float4 o = shade(i, c);\n"
@@ -543,7 +550,7 @@ static const char k_hlsl3d[] =
     "  return o; }\n"
     "float4 ps_mdl(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); float3 N = gN(i.wp);\n"
     "  float ml = dot(i.c.rgb, 0.333); float3 Nb = bumpN(N, i.wp, i.uv);\n"
-    "  float3 o = c.rgb * i.c.rgb * bumpg(N, Nb, sgrad(N, i.wp, ddx(ml), ddy(ml)), ml) + sheen(Nb, i.wp, i.c.rgb) * c.a;\n"
+    "  float3 o = c.rgb * i.c.rgb * bumpg(N, Nb, sgrad(N, i.wp, ddx(ml), ddy(ml)), ml) + sheen(Nb, i.wp, i.c.rgb, c.rgb) * c.a;\n"
     "  return float4(post(fogit(lmscale.z > 0.5 ? o : saturate(o), i.wp)), c.a * i.c.a); }\n";
 
 static const char k_hlsl[] =
@@ -1443,9 +1450,9 @@ static void set_gloss(RTexture *rt)
     if (!strstr(up, "SKINS\\")) return;
     if (strstr(up, "ALIEN") || strstr(up, "DRONE") || strstr(up, "RUNNER") || strstr(up, "PRAETORIAN") || strstr(up, "QUEEN") ||
         strstr(up, "EMPERESS") || strstr(up, "HUGGER") || strstr(up, "BRSTR") || strstr(up, "WARRIOR")) {
-        rt->gloss = 1.0f; rt->gpow = 48;
+        rt->gloss = 1.0f; rt->gpow = 48; rt->gmode = 1;
     } else if (strstr(up, "PRED")) {
-        rt->gloss = 0.45f; rt->gpow = 24;
+        rt->gloss = 1.0f; rt->gpow = 18; rt->gmode = 2;
     }
 }
 
@@ -3240,7 +3247,8 @@ static void set_model_light(const float *ld, const RTexture *tex)
         memcpy(o, ld ? ld : zero, 16);
         o[4] = tex && ld ? tex->gloss * (float)g_gloss / 100.0f : 0;
         o[5] = tex && tex->gpow > 0 ? tex->gpow : 32;
-        o[6] = o[7] = 0;
+        o[6] = tex ? tex->gmode : 0;
+        o[7] = 0;
         memcpy(o + 8, g_ml_cam, 16);
         ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cbml, 0);
     }
