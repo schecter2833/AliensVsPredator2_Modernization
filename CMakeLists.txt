@@ -61,5 +61,5 @@ target_compile_definitions(avp2m_launcher PRIVATE AVP2M_VERSION="${AVP2M_VERSION
 target_link_libraries(avp2m_launcher PRIVATE shell32 ole32 user32 gdi32 kernel32)
 
 # Texture tool: the games' textures as PNG files (for upscaling into mods\textures)
-add_executable(avp2m_textures src/tools/avp2m_textures.c)
+add_executable(avp2m_textures src/tools/avp2m_textures.c src/tools/stars.c)
 target_link_libraries(avp2m_textures PRIVATE ole32 windowscodecs)

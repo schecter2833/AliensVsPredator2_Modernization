@@ -100,7 +100,7 @@ int avp2m_texmod_normalmap(const TexModImage *src, TexModImage *out, float k)
     float *hgt, *blur;
     const uint8_t *p = src->pix[0];
     memset(out, 0, sizeof *out);
-    if (!p || w < 2 || h < 2 || src->dxgi != 87) return 0;   /* only from a PNG; packed textures bring their own */
+    if (!p || w < 2 || h < 2 || src->dxgi != 87 || src->blob) return 0;   /* only from a PNG; packed textures bring their own */
     hgt = (float *)malloc((size_t)w * h * sizeof(float));
     blur = (float *)malloc((size_t)w * h * sizeof(float));
     out->pix[0] = (uint8_t *)malloc((size_t)w * h * 4);
@@ -136,7 +136,8 @@ int avp2m_texmod_normalmap(const TexModImage *src, TexModImage *out, float k)
     return 1;
 }
 
-/* A .dds written by avp2m_textures pack (or any tool): BC1 (DXT1), BC3 (DXT5), BC4 (ATI1/BC4U), BC5 (ATI2/BC5U) with mips. */
+/* A .dds written by avp2m_textures pack (or any tool): BC1 (DXT1), BC3 (DXT5), BC4 (ATI1/BC4U), BC5 (ATI2/BC5U) with mips,
+   or uncompressed 32-bit BGRA (the starfields: block compression smears their stars). */
 static int load_dds(const char *path, TexModImage *out)
 {
     HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
@@ -156,7 +157,9 @@ static int load_dds(const char *path, TexModImage *out)
     h = (const uint32_t *)out->blob;
     w = h[4]; ht = h[3]; mips = h[7] ? h[7] : 1; fourcc = h[21];
     if (h[0] != 0x20534444 || !w || !ht || w > 16384 || ht > 16384 || (w & 3) || (ht & 3)) goto bad;
-    switch (fourcc) {
+    if (!(h[20] & 0x4) && (h[20] & 0x40) && h[22] == 32 && h[23] == 0x00FF0000 && h[24] == 0x0000FF00 && h[25] == 0x000000FF) {
+        out->dxgi = 87; bs = 0;   /* B8G8R8A8_UNORM */
+    } else switch (fourcc) {
     case 0x31545844: out->dxgi = 71; bs = 8; break;      /* DXT1 -> BC1_UNORM */
     case 0x35545844: out->dxgi = 77; bs = 16; break;     /* DXT5 -> BC3_UNORM */
     case 0x32495441: case 0x55354342: out->dxgi = 83; bs = 16; break;   /* ATI2 / BC5U -> BC5_UNORM */
@@ -166,7 +169,7 @@ static int load_dds(const char *path, TexModImage *out)
     if (mips > TEXMOD_MAX_MIPS) mips = TEXMOD_MAX_MIPS;
     for (lv = 0; lv < mips; lv++) {
         uint32_t mw = w >> lv ? w >> lv : 1, mh = ht >> lv ? ht >> lv : 1;
-        uint32_t pitch = ((mw + 3) / 4) * bs, n = pitch * ((mh + 3) / 4);
+        uint32_t pitch = bs ? ((mw + 3) / 4) * bs : mw * 4, n = bs ? pitch * ((mh + 3) / 4) : pitch * mh;
         if (off + n > size) break;
         out->pix[lv] = out->blob + off;
         out->pitch[lv] = pitch;

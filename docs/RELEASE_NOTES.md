@@ -1,5 +1,18 @@
 # Release notes
 
+## Next (since 0.5.0-test1)
+
+### Sharp stars
+
+- The AI upscaler turns small stars into soft blobs. The texture tool now redraws the stars of the upscaled starfields as sharp points, in the same places and colours, and keeps the nebulae: the menus' space backdrops and the levels' night skies.
+- `PACK_TEXTURES.bat` does it for anything it packs. If you packed before this release, run `SHARPEN_STARS.bat` once (about a minute per game).
+- These textures are kept uncompressed, because compression would blur the points again.
+
+### Fixed
+
+- Primal Hunt: the Graphics options screen showed 640x480 instead of your resolution, and leaving it restarted the game at 640x480 with the original renderer (the desktop's resolution changed and the game hung). Primal Hunt's menu listed the display modes of the first renderer it found in the game folder, which is usually the original `d3d.ren`. It now lists only the modes of the renderer you are playing with.
+- Primal Hunt: the Resolution row now finds the current mode when the game's settings name the display the way the original renderer did (`display`).
+
 ## 0.5.0-test1 (since 0.4.0, a test release)
 
 A test release for the new graphics: upscaled textures made on your own PC, normal maps and sheen,

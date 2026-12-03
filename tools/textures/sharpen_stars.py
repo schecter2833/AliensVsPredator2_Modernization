@@ -1,5 +1,8 @@
 """sharpen_stars.py - rebuild a starfield texture with crisp stars (numpy + Pillow only).
 
+The reference for src/tools/stars.c, which avp2m_textures.exe uses (its stars command and pack); the two agree
+within one level per channel.
+
 AI upscalers turn the small, soft stars of a low-resolution space backdrop into blobs. This keeps the
 upscaled picture's nebula and redraws each star as a sharp point at the full resolution, in the same
 place, colour and brightness:

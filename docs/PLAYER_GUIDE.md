@@ -96,6 +96,9 @@ When it's done you can delete the `avp2m_texwork` folder. Keep `mods\textures`. 
 **Height maps for displacement:** `PACK_TEXTURES.bat` makes them for character skins. If your textures
 were packed before 0.5.0, run `MAKE_HEIGHT_MAPS.bat` once.
 
+**Sharp stars:** `PACK_TEXTURES.bat` redraws the stars of the upscaled starfields (menu backdrops, night
+skies) as sharp points. If your textures were packed before that, run `SHARPEN_STARS.bat` once.
+
 **Menu fonts and text:** start the game once with `+avp2m_surfdump 1` in the launcher's Extra command
 line and open the menus you use. Each new picture is saved in `mods\surfaces\_dump`. Then run
 `UPSCALE_MENUS.bat` (next to lithtech.exe); it skips what it has done already, so run it again after

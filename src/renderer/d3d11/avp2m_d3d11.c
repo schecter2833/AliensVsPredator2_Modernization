@@ -385,6 +385,8 @@ static float g_lm_sat = 1.0f;
 static float g_sun_dir[3], g_sun_col[3];   /* RenderStruct +0x138 / +0x144, read per frame */
 static int g_sun_on;
 static float g_model_sat = 2.0f;        /* model color multiplier (stock: 2x); cvar avp2m_modelsat x100 */
+static char g_mode_dev[64], g_mode_desc[128];   /* the names of the mode the game started this renderer in */
+static int g_mode_known;
 static int g_lmdebug;                /* cvar avp2m_lmdebug: 1 light only, 2 vertex colour only */
 static ID3D11VertexShader *g_vs3d;
 static ID3D11PixelShader  *g_ps3d, *g_ps_spr, *g_ps_mdl, *g_ps_wt, *g_ps_ms, *g_ps_mse, *g_ps_nc, *g_ps_fb;
@@ -6586,6 +6588,10 @@ static int __cdecl r_init(RenderInit *init)
          g_windowed, g_vsync, (void *)g_hwnd);
     rlog("Init mode: dll \"%.60s\" device \"%.60s\" description \"%.80s\" %lu-bit", init->mode.render_dll,
          init->mode.internal_name, init->mode.description, (unsigned long)init->mode.bit_depth);
+    /* the mode list names its modes as the game named this one (see GetSupportedModes) */
+    lstrcpynA(g_mode_dev, init->mode.internal_name, sizeof g_mode_dev);
+    lstrcpynA(g_mode_desc, init->mode.description, sizeof g_mode_desc);
+    g_mode_known = 1;
 
     place_window();
 
@@ -7733,6 +7739,7 @@ static void plain_log(const char *what) { rlog("%s", what); }
 /* Diagnostics (cvar avp2m_dumpcshell 1): the loaded cshell.dll's image written once to
    avp2m_cshell_image.bin in the game folder, addresses as in memory (offset = RVA), for finding crashes
    in game code that isn't on disk as a plain file (it is unpacked from a .rez to the temp folder). */
+static void ph_mode_list_fix(void);
 static void dump_cshell_image(void)
 {
     static HMODULE done;
@@ -7798,7 +7805,7 @@ static void __cdecl r_swap_buffers(uint32_t flags)
             on = cvar_int("avp2m_cursorhooks", 1) != 0;
             if (on) avp2m_cursor_hooks_init(cursor_log, cursor_map, NULL);
         }
-        if (now - last > 1000) { if (on) avp2m_hook_cursor_apis(); avp2m_screenpos_install(plain_log); avp2m_hook_game_clock(plain_log); avp2m_movement_fix(cvar_int("avp2m_movefix", 0), plain_log); avp2m_mouse_fix(cvar_int("avp2m_mousefix", 0), cvar_int("avp2m_mousegain", 200), plain_log); avp2m_host_safety(cvar_int("avp2m_hostsafety", 0), plain_log); avp2m_ph_fixes(cvar_int("avp2m_phfixes", 0), plain_log); avp2m_browser_safety(cvar_int("avp2m_browsersafety", 0), plain_log); avp2m_unified_menu(cvar_int("avp2m_unified", 0), plain_log); ensure_mouse_front(); dump_cshell_image(); last = now; }
+        if (now - last > 1000) { if (on) avp2m_hook_cursor_apis(); avp2m_screenpos_install(plain_log); avp2m_hook_game_clock(plain_log); avp2m_movement_fix(cvar_int("avp2m_movefix", 0), plain_log); avp2m_mouse_fix(cvar_int("avp2m_mousefix", 0), cvar_int("avp2m_mousegain", 200), plain_log); avp2m_host_safety(cvar_int("avp2m_hostsafety", 0), plain_log); avp2m_ph_fixes(cvar_int("avp2m_phfixes", 0), plain_log); avp2m_browser_safety(cvar_int("avp2m_browsersafety", 0), plain_log); avp2m_unified_menu(cvar_int("avp2m_unified", 0), plain_log); ensure_mouse_front(); dump_cshell_image(); ph_mode_list_fix(); last = now; }
     }
     {   /* automated test runs: avp2m_quitafter N closes the game N seconds after the first frame */
         static DWORD t0;
@@ -8162,6 +8169,68 @@ static void add_mode(RenderMode **head, uint32_t w, uint32_t h, const char *dev,
     *pp = m;
 }
 
+/* Primal Hunt's Graphics menu (PHCShell CFolderDisplay, RVA 0xE710) lists the modes that carry the same names as
+   the FIRST mode the engine returns, and the engine returns the modes of every .ren in the game folder, the
+   stock d3d.ren's first. So the menu showed d3d.ren's modes, found the current mode (ours) nowhere, selected
+   640x480 and, on leaving, restarted the game in d3d.ren at 640x480 (which changed the desktop's display mode
+   and hung). AVP2 1.0.9.6's menu lists only the current mode's names and is not affected.
+   The fix wraps the engine's GetRenderModes in the client interface table the menu calls through: the list
+   keeps only the modes of the renderer the game is running (others are freed by the engine's FreeModes).
+   Applied only when the menu's call site is byte for byte the known one. */
+typedef RenderMode *(__cdecl *PFN_GetModes)(void);
+typedef void (__cdecl *PFN_FreeModes)(RenderMode *);
+typedef void (__cdecl *PFN_GetMode)(RenderMode *);
+static PFN_GetModes g_ph_get_modes;
+static PFN_FreeModes g_ph_free_modes;
+static PFN_GetMode g_ph_get_mode;
+
+static RenderMode *__cdecl ph_get_modes(void)
+{
+    RenderMode cur, *list = g_ph_get_modes(), *keep = NULL, **kt = &keep, *drop = NULL, **dt = &drop, *r, *n;
+    memset(&cur, 0, sizeof cur);
+    g_ph_get_mode(&cur);
+    if (!cur.render_dll[0]) return list;
+    for (r = list; r; r = n) {
+        n = r->next;
+        r->next = NULL;
+        if (!lstrcmpiA(r->render_dll, cur.render_dll)) { *kt = r; kt = &r->next; }
+        else { *dt = r; dt = &r->next; }
+    }
+    if (!keep) {   /* nothing of ours (should not happen): give the whole list back */
+        *kt = drop;
+        return keep;
+    }
+    if (drop) g_ph_free_modes(drop);
+    return keep;
+}
+
+static void ph_mode_list_fix(void)
+{
+    static const uint8_t before[] = { 0x83, 0xC4, 0x14, 0x85, 0xC0, 0x75, 0x04, 0x89, 0x44, 0x24, 0x24, 0x8B, 0x15 };
+    static HMODULE done;
+    HMODULE m = GetModuleHandleA("cshell.dll");
+    uint8_t *site, **table_ptr, *t;
+    DWORD old;
+    if (!m || m == done || avp2m_engine_build() != 1) return;
+    done = m;
+    site = (uint8_t *)m + 0xE75B;
+    if (!readable(site, sizeof before + 7) || memcmp(site, before, sizeof before) ||
+        site[17] != 0xFF || site[18] != 0x52 || site[19] != 0x70) {
+        rlog("Primal Hunt Graphics menu: PHCShell not recognised, its resolution list left as it is");
+        return;
+    }
+    table_ptr = *(uint8_t ***)(site + sizeof before);
+    if (!readable(table_ptr, 4) || !(t = *table_ptr) || !readable(t + 0x70, 12)) return;
+    if (*(void **)(t + 0x70) == (void *)ph_get_modes) return;
+    g_ph_get_modes = (PFN_GetModes)*(void **)(t + 0x70);
+    g_ph_free_modes = (PFN_FreeModes)*(void **)(t + 0x74);
+    g_ph_get_mode = (PFN_GetMode)*(void **)(t + 0x78);
+    if (!VirtualProtect(t + 0x70, 4, PAGE_READWRITE, &old)) return;
+    *(void **)(t + 0x70) = (void *)ph_get_modes;
+    VirtualProtect(t + 0x70, 4, old, &old);
+    rlog("Primal Hunt Graphics menu: lists only this renderer's modes (other .ren files' modes hid the current one)");
+}
+
 __declspec(dllexport) RenderMode *__cdecl GetSupportedModes(void)
 {
     RenderMode *head = NULL;
@@ -8175,6 +8244,14 @@ __declspec(dllexport) RenderMode *__cdecl GetSupportedModes(void)
        empty: the game starts from its saved settings, so its current mode has an empty description, and the
        menu compares that too */
     char desc[128] = "", dev[64] = "\\\\.\\DISPLAY1";
+    /* Once the game has started this renderer, its modes carry the names the game gave the current
+       one, whatever it saved: AVP2 1.0.9.6 saves \\.\DISPLAY1, Primal Hunt's stock settings say
+       "display" (DirectDraw's name for the primary display). Primal Hunt's menu, finding none of its
+       modes under that name, showed 640x480 and switched to it on leaving. */
+    static int calls;
+    const char *saved = g_mode_known ? NULL : cvar_string("CardDesc");
+    if (g_mode_known) { lstrcpynA(dev, g_mode_dev, sizeof dev); lstrcpynA(desc, g_mode_desc, sizeof desc); }
+    else if (saved && *saved) lstrcpynA(dev, saved, sizeof dev);   /* before Init: the name the game saved */
     /* 4:3 sizes are always offered: the image is scaled into the window, the monitor's mode never changes,
        and a 4:3 game resolution keeps the classic HUD layout (1920x1440 matches a 1440-line display) */
     static const uint32_t classic[][2] = { { 640, 480 }, { 800, 600 }, { 1024, 768 }, { 1280, 960 },
@@ -8192,7 +8269,7 @@ __declspec(dllexport) RenderMode *__cdecl GetSupportedModes(void)
         if (SUCCEEDED(IDXGIAdapter_EnumOutputs(a, 0, &o))) {
             UINT n = 0;
             DXGI_OUTPUT_DESC od;
-            if (SUCCEEDED(IDXGIOutput_GetDesc(o, &od)))
+            if (!g_mode_known && !(saved && *saved) && SUCCEEDED(IDXGIOutput_GetDesc(o, &od)))
                 WideCharToMultiByte(CP_ACP, 0, od.DeviceName, -1, dev, sizeof dev, NULL, NULL);
             IDXGIOutput_GetDisplayModeList(o, DXGI_FORMAT_B8G8R8A8_UNORM, 0, &n, NULL);
             if (n) {
@@ -8215,6 +8292,8 @@ __declspec(dllexport) RenderMode *__cdecl GetSupportedModes(void)
        or a remote session at a smaller size): the Graphics menu looks the current mode up in this list and
        crashed in cshell.dll when it wasn't there */
     if (g_w >= 640 && g_h >= 480) add_mode(&head, g_w, g_h, dev, desc);
+    if (calls++ < 8) rlog("mode list named \"%s\" \"%s\" (%s)", dev, desc,
+                          g_mode_known ? "as the game started this renderer" : saved && *saved ? "CardDesc" : "display device");
     return head;
 }
 

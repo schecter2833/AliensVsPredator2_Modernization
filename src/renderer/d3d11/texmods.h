@@ -8,7 +8,7 @@
 
 typedef struct TexModImage {
     uint32_t w, h, mips;               /* size of level 0, number of levels */
-    uint32_t dxgi;                     /* DXGI_FORMAT: 87 BGRA (from a PNG), 71 BC1, 77 BC3, 80 BC4, 83 BC5 (from a .dds) */
+    uint32_t dxgi;                     /* DXGI_FORMAT: 87 BGRA (from a PNG or an uncompressed .dds), 71 BC1, 77 BC3, 80 BC4, 83 BC5 (from a .dds) */
     uint8_t *pix[TEXMOD_MAX_MIPS];     /* level i, (w>>i) x (h>>i) at least 1 */
     uint32_t pitch[TEXMOD_MAX_MIPS];   /* bytes per row (of 4x4 blocks for BC) */
     uint8_t *blob;                     /* a .dds file's data, which pix[] point into */

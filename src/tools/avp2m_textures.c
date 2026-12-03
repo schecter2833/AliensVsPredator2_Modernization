@@ -5,6 +5,7 @@
  *   avp2m_textures.exe crop <upscaled folder> <output folder> <scale> <pad>
  *   avp2m_textures.exe pack <mods\textures folder>
  *   avp2m_textures.exe heights <mods\textures folder>
+ *   avp2m_textures.exe stars <mods\textures folder>
  *
  * pack turns every PNG in mods\textures into what the renderer loads fastest and keeps smallest: a .dds
  * next to it, block-compressed (BC1, or BC3 with alpha) with its mip chain, and a normal map <name>_n.dds
@@ -14,6 +15,9 @@
  * Character skins (creatures, people) also get a height map <name>_h.dds (BC4) for the renderer's
  * displacement: the skin's broad shapes from its shading, evened out so dark and bright skins rise alike.
  * heights makes only those, for skins packed before height maps existed.
+ * Starfields (the menus' space backdrops, the levels' night skies; a list below) are rebuilt with sharp
+ * stars (stars.c): the AI upscale turns small stars into blobs. They are kept uncompressed (block
+ * compression smears points again). stars remakes only those, for textures packed before it existed.
  * A .dds that is newer than its PNG is left alone; delete the .dds files to pack again.
  *
  * extract writes each texture with <pad> pixels of its own opposite edges around it (textures repeat in
@@ -38,6 +42,8 @@
 #include <ctype.h>
 #include <stdint.h>
 #include <math.h>
+
+#include "stars.h"
 #define STB_DXT_IMPLEMENTATION
 #include "../../third_party/stb/stb_dxt.h"
 
@@ -509,7 +515,7 @@ static Img height_map(const Img *im, int human)
 }
 
 /* fmt: 1 BC1, 3 BC3, 4 BC4 (height: from R), 5 BC5 (normal: x from R, y from G) */
-static int write_dds(const char *path, Img level0, int fmt)
+static int write_dds(const char *path, Img level0, int fmt)   /* fmt 0: uncompressed BGRA */
 {
     FILE *f;
     unsigned mips = 1, w = level0.w, h = level0.h, lv;
@@ -524,12 +530,19 @@ static int write_dds(const char *path, Img level0, int fmt)
     hdr[7] = mips;
     hdr[19] = 32; hdr[20] = 0x4;
     hdr[21] = fmt == 1 ? 0x31545844 : fmt == 3 ? 0x35545844 : fmt == 4 ? 0x31495441 : 0x32495441;   /* DXT1, DXT5, ATI1, ATI2 */
+    if (fmt == 0) {   /* 32-bit BGRA: pitch, RGB with alpha, the masks */
+        hdr[2] = 0x1 | 0x2 | 0x4 | 0x8 | 0x1000 | 0x20000;
+        hdr[5] = w * 4;
+        hdr[20] = 0x40 | 0x1; hdr[21] = 0; hdr[22] = 32;
+        hdr[23] = 0x00FF0000; hdr[24] = 0x0000FF00; hdr[25] = 0x000000FF; hdr[26] = 0xFF000000;
+    }
     hdr[27] = 0x1000 | 0x400000 | 0x8;
     f = fopen(path, "wb");
     if (!f) return 0;
     fwrite(hdr, 4, 32, f);
     for (lv = 0; lv < mips; lv++) {
         unsigned bx, by, bw = (cur.w + 3) / 4, bh = (cur.h + 3) / 4;
+        if (fmt == 0) { fwrite(cur.p, 4, (size_t)cur.w * cur.h, f); bw = bh = 0; }
         for (by = 0; by < bh; by++) for (bx = 0; bx < bw; bx++) {
             uint8_t blk[64], out[16];
             int t;
@@ -619,6 +632,67 @@ static void heights_tree(const char *dir)
     FindClose(hf);
 }
 
+/* Starfields: path under mods\textures (without .png) and whether the picture repeats (a sky box face
+   doesn't: stars near its edges are left so the faces still meet). Faces with dense star clusters or
+   ground are left out: redrawing those looked worse. */
+static const struct { const char *name; int wrap; } k_starfields[] = {
+    { "Interface\\Menus\\SpriteTex\\bk1_stars", 1 },
+    { "Interface\\Menus\\SpriteTex\\sp_stars", 1 },
+    { "Interface\\Menus\\SpriteTex\\BK2_STARS", 1 },
+    { "Interface\\EXP\\MENUS\\SPRITETEX\\BK2_STARS", 1 },
+    { "worldtextures\\geoff\\stars", 1 },
+    { "worldtextures\\geoff\\starssmall", 1 },
+    { "worldtextures\\sky\\nebula3", 0 },
+    { "worldtextures\\sky\\blue_fr", 0 }, { "worldtextures\\sky\\blue_lf", 0 },
+    { "worldtextures\\sky\\blue_rt", 0 }, { "worldtextures\\sky\\blue_up", 0 },
+    { "worldtextures\\sky\\sky2_up", 0 },
+    { "worldtextures\\sky\\skynight_bk", 0 }, { "worldtextures\\sky\\skynight_lf", 0 },
+    { "worldtextures\\sky\\skynight_rt", 0 }, { "worldtextures\\sky\\skynight_up", 0 },
+};
+static const char *g_pk_root;
+static unsigned g_st_done;
+
+/* -1: not a starfield; else whether it repeats. src is a PNG under g_pk_root. */
+static int starfield_of(const char *src)
+{
+    size_t n = g_pk_root ? strlen(g_pk_root) : 0, i;
+    const char *rel;
+    if (!g_pk_root || _strnicmp(src, g_pk_root, n)) return -1;
+    rel = src + n;
+    while (*rel == '\\' || *rel == '/') rel++;
+    for (i = 0; i < sizeof k_starfields / sizeof k_starfields[0]; i++) {
+        size_t m = strlen(k_starfields[i].name);
+        if (!_strnicmp(rel, k_starfields[i].name, m) && !_stricmp(rel + m, ".png")) return k_starfields[i].wrap;
+    }
+    return -1;
+}
+
+/* the starfield's .dds: its upscaled PNG with sharp stars, uncompressed */
+static void write_starfield(const char *src, const char *dds, int wrap)
+{
+    Img im;
+    int n;
+    im.p = read_png(src, &im.w, &im.h);
+    if (!im.p) { g_pk_bad++; return; }
+    n = avp2m_sharpen_stars(im.p, im.w, im.h, 4, wrap, 20.0f / 255.0f, 1.0f);
+    if (n >= 0 && write_dds(dds, im, 0)) { g_st_done++; printf("  sharp stars: %s (%d stars)\n", src, n); }
+    else g_pk_bad++;
+    free(im.p);
+}
+
+static void stars_tree(const char *root)
+{
+    size_t i;
+    char src[MAX_PATH * 2], dds[MAX_PATH * 2];
+    g_pk_root = root;
+    for (i = 0; i < sizeof k_starfields / sizeof k_starfields[0]; i++) {
+        _snprintf(src, sizeof src, "%s\\%s.png", root, k_starfields[i].name); src[sizeof src - 1] = 0;
+        _snprintf(dds, sizeof dds, "%s\\%s.dds", root, k_starfields[i].name); dds[sizeof dds - 1] = 0;
+        if (GetFileAttributesA(src) == INVALID_FILE_ATTRIBUTES) continue;
+        write_starfield(src, dds, k_starfields[i].wrap);
+    }
+}
+
 static void pack_tree(const char *dir)
 {
     char pat[MAX_PATH * 2], src[MAX_PATH * 2], dds[MAX_PATH * 2], nds[MAX_PATH * 2];
@@ -636,6 +710,10 @@ static void pack_tree(const char *dir)
         _snprintf(dds, sizeof dds, "%.*s.dds", (int)strlen(src) - 4, src); dds[sizeof dds - 1] = 0;
         _snprintf(nds, sizeof nds, "%.*s_n.dds", (int)strlen(src) - 4, src); nds[sizeof nds - 1] = 0;
         if (newer(dds, src)) { g_pk_skip++; continue; }
+        {
+            int sw = starfield_of(src);
+            if (sw >= 0) { write_starfield(src, dds, sw); continue; }
+        }
         {
             Img im;
             int kind = kind_of(src), alpha = 0;
@@ -667,8 +745,17 @@ int main(int argc, char **argv)
         CoInitializeEx(NULL, COINIT_MULTITHREADED);
         if (FAILED(CoCreateInstance(&k_clsid_wic, NULL, CLSCTX_INPROC_SERVER, &k_iid_wicfactory, (void **)&g_wic))) return 1;
         printf("Packing %s (BC-compressed textures and normal maps)...\n", argv[2]);
+        g_pk_root = argv[2];
         pack_tree(argv[2]);
         printf("Done: %u packed, %u already packed, %u not readable\n", g_pk_done, g_pk_skip, g_pk_bad);
+        return 0;
+    }
+    if (argc >= 3 && !_stricmp(argv[1], "stars")) {
+        CoInitializeEx(NULL, COINIT_MULTITHREADED);
+        if (FAILED(CoCreateInstance(&k_clsid_wic, NULL, CLSCTX_INPROC_SERVER, &k_iid_wicfactory, (void **)&g_wic))) return 1;
+        printf("Sharpening the stars of the starfields in %s...\n", argv[2]);
+        stars_tree(argv[2]);
+        printf("Done: %u starfields, %u not readable\n", g_st_done, g_pk_bad);
         return 0;
     }
     if (argc >= 3 && !_stricmp(argv[1], "heights")) {
@@ -681,7 +768,10 @@ int main(int argc, char **argv)
     }
     if (argc < 5 || (_stricmp(argv[1], "extract") && _stricmp(argv[1], "crop"))) {
         printf("avp2m_textures extract <output folder> <pad> <AVP2 folder> [Primal Hunt folder]\n"
-               "avp2m_textures crop <upscaled folder> <output folder> <scale> <pad>\n");
+               "avp2m_textures crop <upscaled folder> <output folder> <scale> <pad>\n"
+               "avp2m_textures pack <mods\\textures folder>\n"
+               "avp2m_textures heights <mods\\textures folder>\n"
+               "avp2m_textures stars <mods\\textures folder>\n");
         return 2;
     }
     CoInitializeEx(NULL, COINIT_MULTITHREADED);

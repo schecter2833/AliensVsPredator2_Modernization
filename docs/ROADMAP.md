@@ -66,7 +66,7 @@ Client-side only, so no effect on multiplayer.
 Our renderer owns every pixel, so graphics upgrades can live there without touching game files (multiplayer stays compatible).
 - [x] Texture replacement: load high-res PNG/DDS overrides from a `mods/textures/` folder, keyed by the original texture name, with the stock texture as fallback
 - [x] Menus drawn at screen resolution instead of a stretched 640x480 page (`avp2m_menuss`); menu fonts and other 2D art upscaled, matched by content (`mods\\surfaces`, `avp2m_surfdump`, `UPSCALE_MENUS.bat`)
-- [x] Starfields (menu backdrops and level skies) rebuilt with sharp stars after upscaling (`tools/textures/sharpen_stars.py`)
+- [x] Starfields (menu backdrops and level skies) rebuilt with sharp stars after upscaling (`avp2m_textures stars`, part of `pack`; reference `tools/textures/sharpen_stars.py`)
 - [ ] Mod load order: several mod folders stacked, later folders win
 - [ ] Shader-based lighting: per-pixel lightmap filtering, gamma-correct blending, optional bloom and tonemapping
 - [ ] Anti-aliasing (MSAA, plus an optional post-process AA), anisotropic filtering, and supersampling
