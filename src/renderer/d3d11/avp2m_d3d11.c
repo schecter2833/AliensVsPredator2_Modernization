@@ -600,9 +600,11 @@ static const char k_hlsl3d[] =
     "  return fu * sgrad(N, wp, ddx(luv.x), ddy(luv.x)) + fv * sgrad(N, wp, ddx(luv.y), ddy(luv.y)); }\n"
     "float bumpg(float3 N, float3 Nb, float3 g, float lum) { if (lmscale.w <= 0) return 1;\n"
     "  if (mld.w > 0.001) { float3 L = mld.xyz;\n"
-    /* relative to the unbumped surface, with an ambient share: where the surface faces away from the light
-       both are near 0, and the plain ratio went black over the vertex light the engine already gave it */
-    "    return clamp(lerp(saturate(dot(Nb, N) * 1.15), (saturate(dot(Nb, L)) + 0.35) / (saturate(dot(N, L)) + 0.35), mld.w), 0, 2); }\n"
+    /* the change in the light's share, added to the vertex light the engine gave the surface: where the
+       surface turns away from the light (the terminator) a ratio of the two exploded (up to x2), and on faces
+       lit from the side whole triangles went cream white, edged by the per-triangle tangent frame. A plain
+       ratio also went black where both face away. In lit areas this matches the ratio closely. */
+    "    return clamp(lerp(saturate(dot(Nb, N) * 1.15), 1 + (saturate(dot(Nb, L)) - saturate(dot(N, L))) * 0.8, mld.w), 0.3, 1.5); }\n"
     "  float gl = length(g); float tilt = saturate(gl / max(lum, 0.02) * 48);\n"
     "  float3 L = normalize(N + (gl > 1e-7 ? g / gl * tilt * 1.5 : float3(0, 0, 0)));\n"
     "  return clamp(saturate(dot(Nb, L)) / max(dot(N, L), 0.25), 0, 2); }\n"

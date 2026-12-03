@@ -1,11 +1,5 @@
 # Release notes
 
-## Next (since 0.5.0-test2)
-
-### Fixed
-
-- Windowed mode with a game resolution larger than your desktop (for example 3440x1440 on a 2560x1080 screen): the window ran off the bottom of the screen. It is now shrunk to fit above the taskbar, keeping its shape; the game still renders at its own resolution and the mouse lines up.
-
 ## 0.5.0-test2 (since 0.5.0-test1, a test release)
 
 ### Sharp stars
@@ -19,6 +13,8 @@
 - Primal Hunt: the Graphics options screen showed 640x480 instead of your resolution, and leaving it restarted the game at 640x480 with the original renderer (the desktop's resolution changed and the game hung). Primal Hunt's menu listed the display modes of the first renderer it found in the game folder, which is usually the original `d3d.ren`. It now lists only the modes of the renderer you are playing with.
 - Primal Hunt: the Resolution row now finds the current mode when the game's settings name the display the way the original renderer did (`display`).
 - Changing the resolution in the Graphics menu was tested in both games (3440x1440 to 2560x1080 and back): the game restarts its renderer at the new size and carries on.
+- Normal maps: on characters lit from the side, whole triangles of faces and clothes turned cream white or dark in hard-edged patches (the marine intro's commander showed it most). The bumps now add to or take from the light the engine gave the surface instead of multiplying it, which matched before in lit areas but blew up where the surface turns away from the light.
+- Windowed mode with a game resolution larger than your desktop (for example 3440x1440 on a 2560x1080 screen): the window ran off the bottom of the screen. It is now shrunk to fit above the taskbar, keeping its shape; the game still renders at its own resolution and the mouse lines up.
 
 ## 0.5.0-test1 (since 0.4.0, a test release)
 
