@@ -1,5 +1,11 @@
 # Release notes
 
+## Next (since 0.5.0-test2)
+
+### Fixed
+
+- Windowed mode with a game resolution larger than your desktop (for example 3440x1440 on a 2560x1080 screen): the window ran off the bottom of the screen. It is now shrunk to fit above the taskbar, keeping its shape; the game still renders at its own resolution and the mouse lines up.
+
 ## 0.5.0-test2 (since 0.5.0-test1, a test release)
 
 ### Sharp stars

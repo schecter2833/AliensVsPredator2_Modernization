@@ -36,7 +36,7 @@ Client-side only, so no effect on multiplayer.
 - [x] Logging proxy renderer (`src/trace/`, `avp2m_trace.ren`) for both games
 - [x] Collect trace logs from AVP2 and Primal Hunt; confirm slots 2, 3, 5, 6, 33 ([runtime-findings.md](runtime-findings.md))
 - [x] Survive focus loss / alt-tab in fullscreen: the engine's deactivate handling (renderer Term, then exit) is skipped for our borderless fullscreen (`avp2m_keepalive`); make alt-tab painless
-- [ ] Own window placement in windowed mode (stock engine puts the window mostly off-screen on wide displays)
+- [x] Own window placement in windowed mode (stock engine puts the window mostly off-screen on wide displays); a game resolution larger than the desktop gets a window shrunk to fit
 - [x] Reverse `GetSupportedModes` / `FreeModeList` and how the engine enumerates `*.ren`
 - [x] **Milestone 1:** Direct3D 11 renderer drawing all 2D (menus, HUD, fonts, fades), with vsync and correct window placement (`src/renderer/d3d11`)
 - [x] **Milestone 2:** 3D world in D3D11 (`RenderScene`: world geometry, lightmaps, models, sprites, particles, effects). Playable, including multiplayer; checked against the stock renderer (Steam screenshots, Windows HDR off) on the alien intro cutscene, the alien, marine and predator first levels, and in multiplayer. Done along the way:

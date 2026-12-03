@@ -1328,6 +1328,7 @@ static void release_device(void)
 /* ------------------------------------------------------------------ */
 /* Window placement (fixes the stock renderer's off-screen windows)     */
 /* ------------------------------------------------------------------ */
+static LONG g_win_cw, g_win_ch;   /* the client size place_window gave a window (windowed mode) */
 static void place_window(void)
 {
     HMONITOR mon = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY);
@@ -1343,6 +1344,21 @@ static void place_window(void)
         AdjustWindowRect(&r, (DWORD)style, FALSE);
         ww = r.right - r.left;
         wh = r.bottom - r.top;
+        {   /* a game resolution larger than the desktop: shrink the window to fit, keeping the shape (the image
+               is scaled into the window, so the game still renders at its own resolution) */
+            LONG bw = ww - (LONG)g_w, bh = wh - (LONG)g_h;   /* frame and title bar */
+            LONG aw = (mi.rcWork.right - mi.rcWork.left) - bw, ah = (mi.rcWork.bottom - mi.rcWork.top) - bh;
+            if (aw > 0 && ah > 0 && ((LONG)g_w > aw || (LONG)g_h > ah)) {
+                double k = (double)aw / g_w < (double)ah / g_h ? (double)aw / g_w : (double)ah / g_h;
+                LONG cw = (LONG)(g_w * k), ch = (LONG)(g_h * k);
+                rlog("windowed: %lux%lu does not fit the desktop, window client %ldx%ld", (unsigned long)g_w,
+                     (unsigned long)g_h, (long)cw, (long)ch);
+                ww = cw + bw;
+                wh = ch + bh;
+            }
+            g_win_cw = ww - bw;
+            g_win_ch = wh - bh;
+        }
         x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - ww) / 2;
         y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - wh) / 2;
         if (x < mi.rcWork.left) x = mi.rcWork.left;
@@ -7296,6 +7312,20 @@ static void enforce_fullscreen_window(void)
     HMONITOR mon;
     MONITORINFO mi;
     LONG style;
+    if (g_windowed && g_hwnd && !IsIconic(g_hwnd) && g_win_cw) {
+        /* windowed: the engine sizes its window to the game resolution afterwards; one larger than the
+           desktop goes off the bottom of the screen. Put back the size and place chosen at Init. */
+        RECT cr;
+        GetClientRect(g_hwnd, &cr);
+        if (cr.right - cr.left != g_win_cw || cr.bottom - cr.top != g_win_ch) {
+            static int logged;
+            if (logged++ < 3)
+                rlog("windowed: window client was %ldx%ld, restoring %ldx%ld", (long)(cr.right - cr.left),
+                     (long)(cr.bottom - cr.top), (long)g_win_cw, (long)g_win_ch);
+            place_window();
+        }
+        return;
+    }
     if (g_windowed || !g_hwnd || IsIconic(g_hwnd)) return;
     mon = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY);
     mi.cbSize = sizeof mi;
