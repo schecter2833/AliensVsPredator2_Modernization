@@ -38,7 +38,7 @@
 
 #include "../render_struct.h"
 
-#define RENDERER_VERSION "0.5.0-test1"
+#define RENDERER_VERSION "0.5.0-test2"
 #define MAX_QUADS_PER_BATCH 4096
 
 /* ------------------------------------------------------------------ */

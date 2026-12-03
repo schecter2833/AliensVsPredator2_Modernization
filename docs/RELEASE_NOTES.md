@@ -1,6 +1,6 @@
 # Release notes
 
-## Next (since 0.5.0-test1)
+## 0.5.0-test2 (since 0.5.0-test1, a test release)
 
 ### Sharp stars
 
@@ -12,6 +12,7 @@
 
 - Primal Hunt: the Graphics options screen showed 640x480 instead of your resolution, and leaving it restarted the game at 640x480 with the original renderer (the desktop's resolution changed and the game hung). Primal Hunt's menu listed the display modes of the first renderer it found in the game folder, which is usually the original `d3d.ren`. It now lists only the modes of the renderer you are playing with.
 - Primal Hunt: the Resolution row now finds the current mode when the game's settings name the display the way the original renderer did (`display`).
+- Changing the resolution in the Graphics menu was tested in both games (3440x1440 to 2560x1080 and back): the game restarts its renderer at the new size and carries on.
 
 ## 0.5.0-test1 (since 0.4.0, a test release)
 
