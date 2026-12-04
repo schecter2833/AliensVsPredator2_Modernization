@@ -323,7 +323,7 @@ static int g_burst_dump;          /* set when a burst starts: the next frame log
 static int g_vm_pct;
 /* view tuning (the dev panel, avp2m_view.cfg): level FOV percent, view-model FOV (as avp2m_vmfov, may go below
    0 for smaller) and the view models' offset in camera space (right, up, forward, in world units) */
-static struct { int fov, vmfov; float vmx, vmy, vmz; int vmsize; } g_view = { 100, 0, 0, 0, 0, 100 };
+static struct { int fov, vmfov; float vmx, vmy, vmz; int vmsize, vmstretch; float vmdepth; } g_view = { 100, 0, 0, 0, 0, 100, 0, 15 };
 static int g_view_init, g_dev_on;
 static float g_fov_k = 1.0f;          /* the level scene's FOV scale this frame (tan of half angle) */
 static float g_cur_yfov_game, g_level_aspect;   /* the game's own vertical FOV of the last level scene; its viewport's shape */
@@ -567,6 +567,8 @@ static void view_init(void)
     g_view.vmy = cvar_int("avp2m_vmy", 0) / 100.0f;
     g_view.vmz = cvar_int("avp2m_vmz", 0) / 100.0f;
     g_view.vmsize = cvar_int("avp2m_vmsize", 100);
+    g_view.vmstretch = cvar_int("avp2m_vmstretch", 0);
+    g_view.vmdepth = cvar_int("avp2m_vmdepth", 1500) / 100.0f;
     f = fopen("avp2m_view.cfg", "r");
     if (f) {
         char key[32];
@@ -578,6 +580,8 @@ static void view_init(void)
             else if (!strcmp(key, "vmy")) g_view.vmy = v;
             else if (!strcmp(key, "vmz")) g_view.vmz = v;
             else if (!strcmp(key, "vmsize")) g_view.vmsize = (int)v;
+            else if (!strcmp(key, "vmstretch")) g_view.vmstretch = (int)v;
+            else if (!strcmp(key, "vmdepth")) g_view.vmdepth = v;
         }
         fclose(f);
     }
@@ -587,6 +591,10 @@ static void view_init(void)
     if (g_view.vmfov > 150) g_view.vmfov = 150;
     if (g_view.vmsize < 50) g_view.vmsize = 50;
     if (g_view.vmsize > 200) g_view.vmsize = 200;
+    if (g_view.vmstretch < 0) g_view.vmstretch = 0;
+    if (g_view.vmstretch > 400) g_view.vmstretch = 400;
+    if (g_view.vmdepth < 1) g_view.vmdepth = 1;
+    if (g_view.vmdepth > 60) g_view.vmdepth = 60;
     rlog("view: fov %d%%, view models fov %d size %d%% offset %d,%d,%d (x100)%s", g_view.fov, g_view.vmfov, g_view.vmsize, (int)(g_view.vmx * 100),
          (int)(g_view.vmy * 100), (int)(g_view.vmz * 100), f ? " from avp2m_view.cfg" : "");
 }
@@ -595,10 +603,12 @@ static void view_save(void)
 {
     FILE *f = fopen("avp2m_view.cfg", "w");
     if (f) {
-        fprintf(f, "fov %d\nvmfov %d\nvmsize %d\nvmx %.1f\nvmy %.1f\nvmz %.1f\n", g_view.fov, g_view.vmfov, g_view.vmsize, g_view.vmx, g_view.vmy, g_view.vmz);
+        fprintf(f, "fov %d\nvmfov %d\nvmsize %d\nvmstretch %d\nvmdepth %.1f\nvmx %.1f\nvmy %.1f\nvmz %.1f\n", g_view.fov, g_view.vmfov,
+                g_view.vmsize, g_view.vmstretch, g_view.vmdepth, g_view.vmx, g_view.vmy, g_view.vmz);
         fclose(f);
     }
-    rlog("view saved to avp2m_view.cfg: fov %d%%, view models fov %d size %d%% offset %d,%d,%d (x100)%s", g_view.fov, g_view.vmfov, g_view.vmsize,
+    rlog("view saved to avp2m_view.cfg: fov %d%%, view models fov %d size %d%% stretch %d%% from %d offset %d,%d,%d (x100)%s", g_view.fov, g_view.vmfov, g_view.vmsize,
+         g_view.vmstretch, (int)g_view.vmdepth,
          (int)(g_view.vmx * 100), (int)(g_view.vmy * 100), (int)(g_view.vmz * 100), f ? "" : " (could not write the file)");
 }
 
@@ -4730,6 +4740,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             }
         }
         object_matrix(o, campos, cr, cu, cf, om);
+        int vm_stretch = (RD32(o, OBJ_FLAGS) & 0x40) && o[OBJ_TYPE] == 1 && g_view.vmstretch > 0;
         nmodels++;
         {   /* name each model once (diagnostics) */
             static const uint8_t *named[256];
@@ -4979,6 +4990,19 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                 }
                 if (!nw) memcpy(acc, v + 8, sizeof acc);
                 xform34(om, acc, wp);
+                if (vm_stretch) {   /* view tuning: the part nearest the eye spread out towards the screen's edge (the cut-off
+                                       back of a weapon leaves the screen instead of showing its open end) */
+                    float c[3] = { wp[0] - campos[0], wp[1] - campos[1], wp[2] - campos[2] };
+                    float cx = c[0] * cr[0] + c[1] * cr[1] + c[2] * cr[2], cy = c[0] * cu[0] + c[1] * cu[1] + c[2] * cu[2];
+                    float cz = c[0] * cf[0] + c[1] * cf[1] + c[2] * cf[2], t = (g_view.vmdepth - cz) / g_view.vmdepth;
+                    if (t > 0) {
+                        float sf;
+                        if (t > 1) t = 1;
+                        sf = 1.0f + g_view.vmstretch / 100.0f * t * t;
+                        cx *= sf; cy *= sf;
+                        for (k = 0; k < 3; k++) wp[k] = campos[k] + cx * cr[k] + cy * cu[k] + cz * cf[k];
+                    }
+                }
                 memcpy(skinned + vi * 3, wp, sizeof wp);
                 rot33(om, nrm, n2);
                 {   /* the smooth normal for the normal-mapped shading, as its camera right and up parts: what can be
@@ -8260,17 +8284,17 @@ static void plain_log(const char *what);
    avp2m_view.cfg in the game folder (read at start, written when the panel closes); delete that file to go back
    to the console settings (avp2m_fov, avp2m_vmfov, avp2m_vmx, avp2m_vmy, avp2m_vmz). While it is open the game
    gets no mouse motion or buttons (dinput_block.c), and its cursor recentring is switched off. */
-#define DEV_ROWS 6
+#define DEV_ROWS 8
 #define DEV_W 640
 #define DEV_ROWH 54
 #define DEV_TOP 50
 #define DEV_H (DEV_TOP + DEV_ROWS * DEV_ROWH + 56)
 static const char *const k_dev_label[DEV_ROWS] = {
     "World field of view", "View model field of view", "View model size", "View model left / right", "View model up / down",
-    "View model forward / back" };
-static const float k_dev_min[DEV_ROWS] = { 60, -100, 50, -20, -20, -30 };
-static const float k_dev_max[DEV_ROWS] = { 160, 150, 200, 20, 20, 30 };
-static const float k_dev_step[DEV_ROWS] = { 1, 1, 1, 0.1f, 0.1f, 0.1f };
+    "View model forward / back", "Stretch the near end out", "Stretch reaches this far" };
+static const float k_dev_min[DEV_ROWS] = { 60, -100, 50, -20, -20, -30, 0, 1 };
+static const float k_dev_max[DEV_ROWS] = { 160, 150, 200, 20, 20, 30, 400, 60 };
+static const float k_dev_step[DEV_ROWS] = { 1, 1, 1, 0.1f, 0.1f, 0.1f, 1, 0.5f };
 static int g_dev_shows, g_dev_drag = -1, g_dev_dirty = 1, g_dev_hover = -1;
 static float g_dev_s = 1.0f, g_dev_x = 24, g_dev_y = 24;
 static ID3D11Texture2D *g_dev_tex;
@@ -8289,7 +8313,9 @@ static float dev_get(int i)
     case 2: return (float)g_view.vmsize;
     case 3: return g_view.vmx;
     case 4: return g_view.vmy;
-    default: return g_view.vmz;
+    case 5: return g_view.vmz;
+    case 6: return (float)g_view.vmstretch;
+    default: return g_view.vmdepth;
     }
 }
 static void dev_set(int i, float v)
@@ -8304,7 +8330,9 @@ static void dev_set(int i, float v)
     case 2: g_view.vmsize = (int)v; break;
     case 3: g_view.vmx = v; break;
     case 4: g_view.vmy = v; break;
-    default: g_view.vmz = v; break;
+    case 5: g_view.vmz = v; break;
+    case 6: g_view.vmstretch = (int)v; break;
+    default: g_view.vmdepth = v; break;
     }
     g_vm_pct = g_view.vmfov;
     g_dev_dirty = 1;
@@ -8386,13 +8414,13 @@ static void dev_render(void)
             float nx = 2.0f * atanf(tanf(ny * 0.5f) * (g_level_aspect > 0.1f ? g_level_aspect : 1.7778f));
             sprintf(val, "%d%%   (%d x %d degrees)", (int)v, (int)(nx * 57.2958f + 0.5f), (int)(ny * 57.2958f + 0.5f));
         } else if (k == 1) sprintf(val, "%d", (int)v);
-        else if (k == 2) sprintf(val, "%d%%", (int)v);
+        else if (k == 2 || k == 6) sprintf(val, "%d%%", (int)v);
         else sprintf(val, "%.1f", v);
         dev_text(tx0, top, P(360), P(24), k_dev_label[k], lc, g_dev_font, DT_LEFT);
         dev_text(tx1 - P(260), top, P(260), P(24), val, RGB(240, 200, 150), g_dev_font, DT_RIGHT);
         dev_fill(tx0, ty, tx1, ty + P(6), RGB(60, 62, 68));
         {   /* the default's mark */
-            float d0 = k == 0 || k == 2 ? 100.0f : 0.0f;
+            float d0 = k == 0 || k == 2 ? 100.0f : k == 7 ? 15.0f : 0.0f;
             int dx = tx0 + (int)((tx1 - tx0) * (d0 - k_dev_min[k]) / (k_dev_max[k] - k_dev_min[k]));
             dev_fill(dx - P(1), ty - P(4), dx + P(1), ty + P(10), RGB(110, 112, 120));
         }
@@ -8445,6 +8473,7 @@ static void dev_mouse(UINT m, int x, int y, int wheel)
     if (m == WM_LBUTTONDOWN) {
         if (hov == 100) {
             g_view.fov = 100; g_view.vmfov = 0; g_view.vmsize = 100; g_view.vmx = g_view.vmy = g_view.vmz = 0;
+            g_view.vmstretch = 0; g_view.vmdepth = 15;
             g_vm_pct = 0; g_dev_dirty = 1;
             return;
         }
@@ -8453,7 +8482,7 @@ static void dev_mouse(UINT m, int x, int y, int wheel)
         if (g_dev_drag >= 0) ReleaseCapture();
         g_dev_drag = -1; g_dev_dirty = 1;
     } else if (m == WM_MOUSEWHEEL && row >= 0) {
-        float st = k_dev_step[row] * (row >= 3 ? 2 : 1);
+        float st = k_dev_step[row] * (row >= 3 && row <= 5 ? 2 : 1);
         dev_set(row, dev_get(row) + (wheel > 0 ? st : -st));
     }
     if (g_dev_drag >= 0 && (m == WM_LBUTTONDOWN || m == WM_MOUSEMOVE)) {
@@ -8642,14 +8671,14 @@ static void present_frame(void)
             if (!sheld) { sheld = 1; g_smooth_off = !g_smooth_off; rlog("model smoothing %s (avp2m_smoothkey)", g_smooth_off ? "off" : "on"); }
         } else sheld = 0;
     }
-    {   /* Burst screenshots for bug reports: hold avp2m_burstkey (virtual-key code, default F11 = 122) while
+    {   /* Burst screenshots for bug reports: hold avp2m_burstkey (virtual-key code, default the 0 key = 48) while
            the game window has focus; saves the game image every avp2m_burstms (100) ms to avp2m_burst\\,
            numbered across the session, up to avp2m_burstmax (600) images. 0 disables. */
         static DWORD lastb, lastcfg;
         static int key = -1, ms = 100, maxb = 600, nb, held, burstno;
         DWORD now = GetTickCount();
         if (key < 0 || now - lastcfg > 2000) {
-            key = cvar_int("avp2m_burstkey", 122);
+            key = cvar_int("avp2m_burstkey", 48);
             ms = cvar_int("avp2m_burstms", 100);
             maxb = cvar_int("avp2m_burstmax", 600);
             if (ms < 16) ms = 16;

@@ -131,7 +131,7 @@ ONLINE PLAY
 PROBLEMS
   The renderer writes avp2m_d3d11.log next to lithtech.exe. Please attach it when reporting a problem:
   https://github.com/schecter2833/AliensVsPredator2_Modernization/issues
-  Hold F11 in game to save a burst of screenshots to avp2m_burst\\ for a report.
+  Hold the 0 key in game to save a burst of screenshots to avp2m_burst\\ for a report.
 
 LICENCE
   GPL-3.0 (LICENSE.txt). Source code: https://github.com/schecter2833/AliensVsPredator2_Modernization

@@ -21,9 +21,13 @@
 - Muzzle flashes (`avp2m_glowmuzzle`, 180%) and lamp flares and flashlights (`avp2m_glowlights`, 140%) are brighter light sources with `avp2m_hdr` on, so they glow and reach the HDR display's peak.
 - Richer colour on sprites and particles (`avp2m_sprsat`, 140%).
 
+### Keys
+
+- The burst screenshot key is now the 0 key (above the letters; was F11). `avp2m_burstkey` picks another (122 for F11, 96 for numpad 0).
+
 ### View tuning panel
 
-- Press Delete in game: the mouse is freed and a panel shows sliders for the level's field of view and the first-person weapon's field of view, size and position. Changes show at once; closing the panel (Delete again) saves them to `avp2m_view.cfg`. `avp2m_devkey` picks another key.
+- Press Delete in game: the mouse is freed and a panel shows sliders for the level's field of view and the first-person weapon's field of view, size and position, and a stretch that spreads the weapon's near end out to the screen's edge (the cut-off back of the pulse rifle no longer shows on a wide screen). The view does not turn while it is open. Changes show at once; closing the panel (Delete again) saves them to `avp2m_view.cfg`. `avp2m_devkey` picks another key.
 
 ### Humans less shiny
 
