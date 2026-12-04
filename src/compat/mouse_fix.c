@@ -33,6 +33,7 @@ static const struct MouseSite k_mouse[2] = {
 };
 
 volatile int32_t g_mouse_on;
+volatile int32_t g_mouse_hold;
 float g_mouse_gain = 2.0f;
 
 uint32_t __cdecl avp2m_mouse_past(void) { return GetTickCount() - 0x40000000u; }
@@ -41,33 +42,35 @@ uint32_t __cdecl avp2m_mouse_past(void) { return GetTickCount() - 0x40000000u; }
    are read by the jne that follows. */
 __asm__(".text\n.globl _avp2m_mouse_thunk\n_avp2m_mouse_thunk:\n"
         "  pushfl\n"
-        "  cmpl $0, _g_mouse_on\n  je 1f\n"
         "  cmpl $3, %eax\n  jne 1f\n"
+        "  cmpl $0, _g_mouse_hold\n  jne 2f\n"
+        "  cmpl $0, _g_mouse_on\n  je 1f\n"
         "  fstp %st(0)\n  flds 0xEC(%edi)\n  fmuls _g_mouse_gain\n"
+        "  push %eax\n  push %ecx\n  push %edx\n  call _avp2m_mouse_past\n  movl %eax, 0xF8(%edi)\n"
+        "  pop %edx\n  pop %ecx\n  pop %eax\n  popfl\n  ret\n"
+        /* held (the renderer's dev panel is open): no motion at all */
+        "2:\n  fstp %st(0)\n  fldz\n"
         "  push %eax\n  push %ecx\n  push %edx\n  call _avp2m_mouse_past\n  movl %eax, 0xF8(%edi)\n"
         "  pop %edx\n  pop %ecx\n  pop %eax\n  popfl\n  ret\n"
         "1:\n  fadds 0xEC(%edi)\n  popfl\n  ret\n");
 void avp2m_mouse_thunk(void);
 
-int avp2m_mouse_fix(int on, int gain_pct, void (*log)(const char *))
+static int install(void (*log)(const char *), const char *why)
 {
     static int done;
     static const uint8_t after[7] = { 0x75, 0x5C, 0xB8, 0xCD, 0xCC, 0xCC, 0xCC };
     int ex = avp2m_engine_build();
     uint8_t *c;
     DWORD old;
-    g_mouse_on = on != 0;
-    if (gain_pct < 10) gain_pct = 10;
-    if (gain_pct > 1000) gain_pct = 1000;
-    g_mouse_gain = (float)gain_pct / 100.0f;
-    if (done || !on || ex < 0 || ex > 1) return 0;
-    done = 1;
+    if (done) return done > 0;
+    if (ex < 0 || ex > 1) return 0;
+    done = -1;
     c = (uint8_t *)(uintptr_t)k_mouse[ex].fadd;
     /* fadd dword [edi+0xEC], then jne / mov eax,0xCCCCCCCD; and "fild dword [InputRate]" 14 bytes before */
     if (IsBadReadPtr(c - 14, 27) || c[0] != 0xD8 || c[1] != 0x87 || *(uint32_t *)(c + 2) != 0xEC
         || memcmp(c + 6, after, sizeof after) != 0
         || c[-14] != 0xDB || c[-13] != 0x05 || *(uint32_t *)(c - 12) != k_mouse[ex].input_rate) {
-        if (log) log("mouse look by motion: input_ReadActions not recognised, not applied");
+        if (log) log("mouse: input_ReadActions not recognised, not patched");
         return 0;
     }
     if (!VirtualProtect(c, 6, PAGE_EXECUTE_READWRITE, &old)) return 0;
@@ -76,6 +79,24 @@ int avp2m_mouse_fix(int on, int gain_pct, void (*log)(const char *))
     c[5] = 0x90;
     VirtualProtect(c, 6, old, &old);
     FlushInstructionCache(GetCurrentProcess(), c, 6);
-    if (log) log("mouse look by motion: each mouse event's motion counted once, not again each frame (avp2m_mousefix)");
+    if (log) log(why);
+    done = 1;
     return 1;
+}
+
+int avp2m_mouse_fix(int on, int gain_pct, void (*log)(const char *))
+{
+    g_mouse_on = on != 0;
+    if (gain_pct < 10) gain_pct = 10;
+    if (gain_pct > 1000) gain_pct = 1000;
+    g_mouse_gain = (float)gain_pct / 100.0f;
+    if (!on) return 0;
+    return install(log, "mouse look by motion: each mouse event's motion counted once, not again each frame (avp2m_mousefix)");
+}
+
+int avp2m_mouse_hold(int on, void (*log)(const char *))
+{
+    int ok = install(log, "mouse: input_ReadActions patched so the view can be held still (dev panel)");
+    g_mouse_hold = on && ok;
+    return ok;
 }

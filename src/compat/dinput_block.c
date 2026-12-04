@@ -23,7 +23,7 @@ typedef HRESULT (WINAPI *DICreateA_t)(HINSTANCE, DWORD, IDirectInputA **, IUnkno
 #define MAX_TABLES 4
 static struct { void **vt; GetDeviceState_t gds; GetDeviceData_t gdd; GetCaps_t caps; } g_tab[MAX_TABLES];
 static int g_ntab;
-static volatile LONG g_block;
+static volatile LONG g_block, g_held, g_calls;
 static struct { void *dev; int mouse; } g_devs[16];
 static int g_ndev;
 
@@ -53,7 +53,8 @@ static HRESULT WINAPI hook_gds(void *self, DWORD cb, void *data)
     HRESULT r;
     if (t < 0) return DIERR_GENERIC;
     r = g_tab[t].gds(self, cb, data);
-    if (g_block && SUCCEEDED(r) && data && is_mouse(self, t)) memset(data, 0, cb);
+    InterlockedIncrement(&g_calls);
+    if (g_block && SUCCEEDED(r) && data && is_mouse(self, t)) { memset(data, 0, cb); InterlockedIncrement(&g_held); }
     return r;
 }
 
@@ -63,7 +64,9 @@ static HRESULT WINAPI hook_gdd(void *self, DWORD cb, DIDEVICEOBJECTDATA *od, DWO
     HRESULT r;
     if (t < 0) return DIERR_GENERIC;
     r = g_tab[t].gdd(self, cb, od, n, fl);
+    InterlockedIncrement(&g_calls);
     if (g_block && SUCCEEDED(r) && n && is_mouse(self, t)) {
+        InterlockedIncrement(&g_held);
         DWORD left = (fl & DIGDD_PEEK) ? 0 : *n;
         /* drain what is queued, so nothing is replayed when the block ends */
         while (left && od && !(fl & DIGDD_PEEK)) {
@@ -110,22 +113,26 @@ static int install(void (*log)(const char *))
     IDirectInputDeviceA *dev = NULL;
     void *q;
     char b[120];
+    static const DWORD vers[3] = { 0x0700, 0x0500, 0x0300 };
+    int vi;
     if (state) return state > 0;
     state = -1;
     di = GetModuleHandleA("dinput.dll");
     if (!di) { if (log) log("dev panel: dinput.dll is not loaded, the mouse can't be held"); return 0; }
     create = (DICreateA_t)(void *)GetProcAddress(di, "DirectInputCreateA");
-    if (!create || FAILED(create(GetModuleHandleA(NULL), 0x0700, &dinp, NULL)) || !dinp) {
-        if (log) log("dev panel: DirectInputCreateA failed");
-        return 0;
+    if (!create) { if (log) log("dev panel: no DirectInputCreateA"); return 0; }
+    /* each interface version may have its own method table: make a mouse with each */
+    for (vi = 0; vi < 3; vi++) {
+        dinp = NULL; dev = NULL;
+        if (FAILED(create(GetModuleHandleA(NULL), vers[vi], &dinp, NULL)) || !dinp) continue;
+        if (SUCCEEDED(IDirectInput_CreateDevice(dinp, &GUID_SysMouse, &dev, NULL)) && dev) {
+            add_table(dev);
+            if (SUCCEEDED(IDirectInputDevice_QueryInterface(dev, &IID_IDirectInputDevice2A, &q)) && q) { add_table(q); ((IUnknown *)q)->lpVtbl->Release((IUnknown *)q); }
+            if (SUCCEEDED(IDirectInputDevice_QueryInterface(dev, &IID_IDirectInputDevice7A, &q)) && q) { add_table(q); ((IUnknown *)q)->lpVtbl->Release((IUnknown *)q); }
+            IDirectInputDevice_Release(dev);
+        }
+        IDirectInput_Release(dinp);
     }
-    if (SUCCEEDED(IDirectInput_CreateDevice(dinp, &GUID_SysMouse, &dev, NULL)) && dev) {
-        add_table(dev);
-        if (SUCCEEDED(IDirectInputDevice_QueryInterface(dev, &IID_IDirectInputDevice2A, &q)) && q) { add_table(q); ((IUnknown *)q)->lpVtbl->Release((IUnknown *)q); }
-        if (SUCCEEDED(IDirectInputDevice_QueryInterface(dev, &IID_IDirectInputDevice7A, &q)) && q) { add_table(q); ((IUnknown *)q)->lpVtbl->Release((IUnknown *)q); }
-        IDirectInputDevice_Release(dev);
-    }
-    IDirectInput_Release(dinp);
     if (!g_ntab) { if (log) log("dev panel: no DirectInput mouse device, the mouse can't be held"); return 0; }
     /* pin dinput.dll: its tables now point into us, and we into it */
     GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_PIN, "dinput.dll", &di);
@@ -137,6 +144,12 @@ static int install(void (*log)(const char *))
 int avp2m_dinput_block(int on, void (*log)(const char *))
 {
     int ok = install(log);
+    if (!on && g_block && log) {
+        char b[120];
+        wsprintfA(b, "dev panel: %ld DirectInput reads, %ld mouse reads held", (long)g_calls, (long)g_held);
+        log(b);
+    }
+    if (on) { g_calls = 0; g_held = 0; }
     InterlockedExchange(&g_block, on && ok);
     return ok;
 }
