@@ -384,6 +384,7 @@ static float g_lmscale = 1.0f;       /* cvar avp2m_lmscale x100 */
 static float g_lm_sat = 1.0f;
 static float g_sun_dir[3], g_sun_col[3];   /* RenderStruct +0x138 / +0x144, read per frame */
 static int g_sun_on;
+static int g_softlight = 1;              /* cvar avp2m_softlight: models' light wrapped and rolled off instead of clipped */
 static float g_model_sat = 2.0f;        /* model color multiplier (stock: 2x); cvar avp2m_modelsat x100 */
 static char g_mode_dev[64], g_mode_desc[128];   /* the names of the mode the game started this renderer in */
 static int g_mode_known;
@@ -4464,6 +4465,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                         float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) + 1e-6f;
                         float ndl = (d[0] * n2[0] + d[1] * n2[1] + d[2] * n2[2]) / (dist * len);
                         float att = 1.0f - dist / L->radius;
+                        if (g_softlight) ndl = (ndl + 0.4f) / 1.4f;   /* wrapped: a soft terminator */
                         if (att <= 0 || ndl <= 0) continue;
                         pl[0] += L->col[0] * ndl * att;
                         pl[1] += L->col[1] * ndl * att;
@@ -4471,10 +4473,14 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                     }
                     if (g_sun_on) {   /* global (sky) light */
                         float sd = (n2[0] * g_sun_dir[0] + n2[1] * g_sun_dir[1] + n2[2] * g_sun_dir[2]) / len;
+                        if (g_softlight) sd = (sd + 0.4f) / 1.4f;
                         if (sd > 0) for (k = 0; k < 3; k++) pl[k] += g_sun_col[k] * sd;
                     }
                     for (k = 0; k < 3; k++) {
                         float l = (mamb[k] + pl[k] * mcol[k]) * g_lmscale;
+                        /* a soft shoulder instead of the hard clip: the lit side of a character clipped flat white
+                           at 1 and met the shadow at a hard line, which read as cel shading */
+                        if (g_softlight && l > 0.6f) l = 0.6f + 0.4f * (1.0f - expf(-(l - 0.6f) / 0.4f));
                         ch[k] = (uint32_t)((l < 0 ? 0 : l > 1 ? 1 : l) * 255.0f);
                     }
                     light[vi] = ch[0] | (ch[1] << 8) | (ch[2] << 16);
@@ -5971,6 +5977,7 @@ static void render_world(const uint8_t *sd)
             }
             if (!(g_particle_scale > 0.01f && g_particle_scale < 100.0f)) g_particle_scale = 1.0f;
             g_model_sat = (float)cvar_int("avp2m_modelsat", 200) / 100.0f;
+            g_softlight = cvar_int("avp2m_softlight", g_parity ? 0 : 1);
             if (!(g_model_sat > 0.05f && g_model_sat < 8.0f)) g_model_sat = 2.0f;
             g_exposure = (float)cvar_int("avp2m_exposure", 100) / 100.0f;
             if (!(g_exposure > 0.05f && g_exposure < 16.0f)) g_exposure = 1.0f;
