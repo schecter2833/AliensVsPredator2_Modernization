@@ -88,7 +88,7 @@ When it's done you can delete the `avp2m_texwork` folder. Keep `mods\textures`. 
 | `avp2m_prof` | 1 writes frame timing (CPU and GPU) to the log every 5 seconds |
 | `avp2m_humangrade` | humans' low-key film grade in percent (100, 0 off) |
 | `avp2m_hdrout` | 1: HDR display output (needs Windows HDR on and `avp2m_hdr`) |
-| `avp2m_paperwhite` | HDR output: brightness of the picture and HUD in nits (200) |
+| `avp2m_paperwhite` | HDR output: brightness of the picture and HUD in nits (0 = follow Windows' SDR content brightness slider; set a number to override) |
 | `avp2m_peaknits` | HDR output: how bright the scene's highlights may get, in nits (1000) |
 | `avp2m_smooth` | model smoothing strength in percent (100; being tested) |
 | `avp2m_smoothdetail` | how finely smoothed models are subdivided (160) |

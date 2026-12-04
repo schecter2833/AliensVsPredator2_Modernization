@@ -148,7 +148,7 @@ static ID3D11Buffer             *g_cb_tm;
 static int   g_hdr;                     /* 0 off, 1 ACES filmic, 2 Reinhard */
 /* HDR display output (cvar avp2m_hdrout, read at start; needs Windows HDR on and avp2m_hdr): the swap chain
    is scRGB (16-bit float); everything is drawn as before into an SDR picture (g_bb_rtv), then a last pass
-   puts it on the display at paper white (avp2m_paperwhite nits, 200) and adds the 3D scene's highlights up
+   puts it on the display at paper white (avp2m_paperwhite nits; 0, the default, follows Windows' SDR content brightness) and adds the 3D scene's highlights up
    to the display's peak (avp2m_peaknits, 1000): muzzle flashes, lamps, explosions. */
 static int   g_hdr_out;
 static ID3D11RenderTargetView   *g_bb_real_rtv;
@@ -158,6 +158,7 @@ static ID3D11RenderTargetView   *g_xs_rtv;
 static ID3D11PixelShader        *g_ps_tm_x, *g_ps_hdrout;
 static ID3D11Buffer             *g_cb_hdr;
 static int   g_xs_valid;               /* the scene's highlights were written this frame */
+static int   g_hdr_scene_frame;        /* this frame showed a level (g_level_frame, kept past its reset) */
 static float g_exposure = 1.0f;         /* cvar avp2m_exposure x100 */
 static const char k_hlsl_tm[] =
     "cbuffer T : register(b0) { float4 p; };\n"   /* x exposure, y mode */
@@ -180,7 +181,9 @@ static const char k_hlsl_tm[] =
     "  float3 lin = pow(max(c, 0), 2.2) * 0.8;\n"
     "  float3 m = p.y > 1.5 ? lin / 0.8 / (1 + lin / 0.8) * 1.25 : aces(lin);\n"
     "  o.sdr = float4(pow(saturate(m), 1 / 2.2), 1);\n"
-    "  o.xs = float4(max(lin - 1, 0), dot(saturate(m), float3(0.2126, 0.7152, 0.0722))); return o; }\n"
+    /* what the SDR curve squeezed: the scene's light above the tone mapped value, from the upper mid tones up */
+    "  float3 sm = p.y > 1.5 ? lin / 0.8 : lin;\n"
+    "  o.xs = float4(max(sm - saturate(m), 0) * smoothstep(0.35, 0.9, sm), dot(saturate(m), float3(0.2126, 0.7152, 0.0722))); return o; }\n"
     /* final pass to the HDR swap chain (scRGB, 1.0 = 80 nits): the finished SDR picture at paper white, and
        where the 3D scene shows through, its highlights added up to the display's peak */
     "Texture2D xs : register(t1); SamplerState sx : register(s1);\n"
@@ -191,7 +194,9 @@ static const char k_hlsl_tm[] =
     "  if (hp.z > 0.5 && all(uv >= 0) && all(uv <= 1)) { float4 x = xs.SampleLevel(sx, uv, 0);\n"
     /* only where the picture is still the tone mapped scene (not HUD or menus drawn over it) */
     "    float w = saturate(1 - abs(dot(lin, float3(0.2126, 0.7152, 0.0722)) - x.a) * 12);\n"
-    "    o += (hp.y - hp.x) * (1 - exp(-x.rgb / 2.5)) * w; }\n"
+    /* in nits: one for one at paper white scale at first, rolling off to the display's peak */
+    "    float hd = max(hp.y - hp.x, 1);\n"
+    "    o += hd * (1 - exp(-x.rgb * hp.x / hd)) * w; }\n"
     "  return float4(o / 80, 1); }\n";
 static ID3D11RenderTargetView   *g_rt_rtv;
 static ID3D11ShaderResourceView *g_rt_srv;
@@ -1264,6 +1269,43 @@ static void client_size(uint32_t *w, uint32_t *h)
     if (*h < 1) *h = 1;
 }
 
+/* Windows' "SDR content brightness" for the display named dev (\\.\DISPLAYn), in nits; 0 if unknown. Paper white
+   follows it unless avp2m_paperwhite is set, so the game sits at the brightness of the rest of the desktop. */
+static int g_sdr_white_nits;
+static int windows_sdr_white(const WCHAR *dev)
+{
+    typedef LONG (WINAPI *PFN_GDBS)(UINT32, UINT32 *, UINT32 *);
+    typedef LONG (WINAPI *PFN_QDC)(UINT32, UINT32 *, DISPLAYCONFIG_PATH_INFO *, UINT32 *, DISPLAYCONFIG_MODE_INFO *, DISPLAYCONFIG_TOPOLOGY_ID *);
+    typedef LONG (WINAPI *PFN_DCGDI)(DISPLAYCONFIG_DEVICE_INFO_HEADER *);
+    HMODULE u = GetModuleHandleA("user32.dll");
+    PFN_GDBS gdbs = u ? (PFN_GDBS)(void *)GetProcAddress(u, "GetDisplayConfigBufferSizes") : NULL;
+    PFN_QDC qdc = u ? (PFN_QDC)(void *)GetProcAddress(u, "QueryDisplayConfig") : NULL;
+    PFN_DCGDI gdi = u ? (PFN_DCGDI)(void *)GetProcAddress(u, "DisplayConfigGetDeviceInfo") : NULL;
+    UINT32 np = 0, nm = 0, i;
+    DISPLAYCONFIG_PATH_INFO *pa;
+    DISPLAYCONFIG_MODE_INFO *ma;
+    int nits = 0;
+    if (!gdbs || !qdc || !gdi || gdbs(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS || !np) return 0;
+    pa = (DISPLAYCONFIG_PATH_INFO *)calloc(np, sizeof *pa);
+    ma = (DISPLAYCONFIG_MODE_INFO *)calloc(nm ? nm : 1, sizeof *ma);
+    if (pa && ma && qdc(QDC_ONLY_ACTIVE_PATHS, &np, pa, &nm, ma, NULL) == ERROR_SUCCESS) {
+        for (i = 0; i < np && !nits; i++) {
+            DISPLAYCONFIG_SOURCE_DEVICE_NAME sn;
+            DISPLAYCONFIG_SDR_WHITE_LEVEL wl;
+            memset(&sn, 0, sizeof sn);
+            sn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME; sn.header.size = sizeof sn;
+            sn.header.adapterId = pa[i].sourceInfo.adapterId; sn.header.id = pa[i].sourceInfo.id;
+            if (gdi(&sn.header) != ERROR_SUCCESS || lstrcmpiW(sn.viewGdiDeviceName, dev) != 0) continue;
+            memset(&wl, 0, sizeof wl);
+            wl.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL; wl.header.size = sizeof wl;
+            wl.header.adapterId = pa[i].targetInfo.adapterId; wl.header.id = pa[i].targetInfo.id;
+            if (gdi(&wl.header) == ERROR_SUCCESS && wl.SDRWhiteLevel) nits = (int)(wl.SDRWhiteLevel * 80 / 1000);
+        }
+    }
+    free(pa); free(ma);
+    return nits;
+}
+
 static int create_swapchain(void)
 {
     IDXGIDevice *dxdev = NULL;
@@ -1332,6 +1374,7 @@ static int create_swapchain(void)
             if (SUCCEEDED(IDXGIOutput_QueryInterface(out, &IID_IDXGIOutput6, (void **)&o6))) {
                 if (SUCCEEDED(IDXGIOutput6_GetDesc1(o6, &od))) {
                     hdr_display = od.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+                    if (hdr_display) g_sdr_white_nits = windows_sdr_white(od.DeviceName);
                     rlog("HDR output: display peak %d nits, max full-frame %d nits, %s", (int)od.MaxLuminance,
                          (int)od.MaxFullFrameLuminance, hdr_display ? "Windows HDR on" : "Windows HDR off (turn it on in Display settings)");
                 }
@@ -1346,8 +1389,8 @@ static int create_swapchain(void)
                 (sup & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) &&
                 SUCCEEDED(IDXGISwapChain3_SetColorSpace1(sc3, DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709))) {
                 g_hdr_out = 1;
-                rlog("HDR output: on (scRGB); paper white avp2m_paperwhite %d, highlights to avp2m_peaknits %d",
-                     cvar_int("avp2m_paperwhite", 200), cvar_int("avp2m_peaknits", 1000));
+                rlog("HDR output: on (scRGB); Windows SDR brightness %d nits; avp2m_paperwhite %d (0 = follow Windows), highlights to avp2m_peaknits %d",
+                     g_sdr_white_nits, cvar_int("avp2m_paperwhite", 0), cvar_int("avp2m_peaknits", 1000));
             } else {
                 IDXGISwapChain3_ResizeBuffers(sc3, 0, 0, 0, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
                 rlog("HDR output: the swap chain refused scRGB, staying SDR");
@@ -8034,6 +8077,7 @@ static void present_frame(void)
         DWORD nowm = GetTickCount();
         int menu = g_menu_zoom && !g_level_frame && !g_splash_frame && g_w >= 960 && g_h >= 720;
         if (mss < 0 || nowm - ml > 2000) { mss = cvar_int("avp2m_menuss", 1); ml = nowm; }
+        g_hdr_scene_frame = g_level_frame;   /* the HDR output pass below still needs it */
         g_level_frame = 0;
         g_splash_frame = 0;
         flush_batch();
@@ -8150,13 +8194,14 @@ static void present_frame(void)
         DWORD nowh = GetTickCount();
         float bf2[4] = { 0, 0, 0, 0 };
         if (pw < 0 || nowh - hl > 2000) {
-            pw = cvar_int("avp2m_paperwhite", 200); peak = cvar_int("avp2m_peaknits", 1000); hl = nowh;
+            pw = cvar_int("avp2m_paperwhite", 0); if (pw <= 0) pw = g_sdr_white_nits > 0 ? g_sdr_white_nits : 200;
+            peak = cvar_int("avp2m_peaknits", 1000); hl = nowh;
             if (pw < 80) pw = 80; if (pw > 1000) pw = 1000; if (peak < pw) peak = pw; if (peak > 10000) peak = 10000;
         }
         flush_batch();
         if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_cb_hdr, 0, D3D11_MAP_WRITE_DISCARD, 0, &hm))) {
             float *h = (float *)hm.pData;
-            int scene = g_xs_valid && g_xs_srv && g_level_frame && dw > 0 && dh > 0;
+            int scene = g_xs_valid && g_xs_srv && g_hdr_scene_frame && dw > 0 && dh > 0;
             h[0] = (float)pw; h[1] = (float)peak; h[2] = scene ? 1.0f : 0.0f; h[3] = 0;
             h[4] = scene ? x0 / (float)g_bb_w : 0; h[5] = scene ? y0 / (float)g_bb_h : 0;
             h[6] = scene ? (float)g_bb_w / dw : 1; h[7] = scene ? (float)g_bb_h / dh : 1;
