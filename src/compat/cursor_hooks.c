@@ -117,6 +117,25 @@ static BOOL WINAPI hook_GetCursorPos(POINT *pt)
     return r;
 }
 
+/* AVP2's 2018 community client (AVP2P5.REZ) turns the view by raw mouse input (WM_INPUT). While the renderer's
+   dev panel has the cursor, the mouse reports no motion and no buttons to it. */
+typedef UINT (WINAPI *GetRawInputData_t)(HRAWINPUT, UINT, LPVOID, PUINT, UINT);
+static GetRawInputData_t real_GetRawInputData;
+static UINT WINAPI hook_GetRawInputData(HRAWINPUT h, UINT cmd, LPVOID data, PUINT size, UINT hdr)
+{
+    UINT r = real_GetRawInputData(h, cmd, data, size, hdr);
+    if (g_free && data && cmd == RID_INPUT && r != (UINT)-1 && r >= sizeof(RAWINPUTHEADER)) {
+        RAWINPUT *ri = (RAWINPUT *)data;
+        if (ri->header.dwType == RIM_TYPEMOUSE && r >= sizeof(RAWINPUTHEADER) + sizeof(RAWMOUSE)) {
+            ri->data.mouse.lLastX = 0;
+            ri->data.mouse.lLastY = 0;
+            ri->data.mouse.usButtonFlags = 0;
+            ri->data.mouse.usButtonData = 0;
+        }
+    }
+    return r;
+}
+
 /* Replace one import of a module (from dll). Returns 1 if patched. */
 int avp2m_patch_import(HMODULE mod, const char *dll, const char *name, void *hook, void **orig)
 {
@@ -171,6 +190,7 @@ void avp2m_cursor_hooks_init(cursor_log_fn log, cursor_map_fn map, void *user)
     if (!real_ShowCursor)   real_ShowCursor   = (ShowCursor_t)(void *)GetProcAddress(u32, "ShowCursor");
     if (!real_SetCursor)    real_SetCursor    = (SetCursor_t)(void *)GetProcAddress(u32, "SetCursor");
     if (!real_GetCursorPos) real_GetCursorPos = (GetCursorPos_t)(void *)GetProcAddress(u32, "GetCursorPos");
+    if (!real_GetRawInputData) real_GetRawInputData = (GetRawInputData_t)(void *)GetProcAddress(u32, "GetRawInputData");
 }
 
 int avp2m_hook_cursor_apis(void)
@@ -199,8 +219,10 @@ int avp2m_hook_cursor_apis(void)
         patched += patch_import(mods[i], "ShowCursor", (void *)hook_ShowCursor, (void **)&real_ShowCursor);
         patched += patch_import(mods[i], "SetCursor", (void *)hook_SetCursor, (void **)&real_SetCursor);
         /* only the client shell: the engine centres the cursor in real window pixels */
-        if (!lstrcmpiA(file, "cshell.dll"))
+        if (!lstrcmpiA(file, "cshell.dll")) {
             patched += patch_import(mods[i], "GetCursorPos", (void *)hook_GetCursorPos, (void **)&real_GetCursorPos);
+            patched += patch_import(mods[i], "GetRawInputData", (void *)hook_GetRawInputData, (void **)&real_GetRawInputData);
+        }
         if (g_log) { char b[MAX_PATH + 40]; wsprintfA(b, "cursor hooks: %s, %d imports patched so far", file, patched); g_log(b); }
     }
     return patched;

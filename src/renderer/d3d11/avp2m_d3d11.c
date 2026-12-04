@@ -8885,6 +8885,11 @@ static LRESULT mouse_proc(int k, HWND h, UINT m, WPARAM w, LPARAM l)
     }
     if (outer && g_dev_on && h == g_hwnd) {   /* the dev panel has the mouse: the game sees none of it */
         if (m == WM_SETCURSOR && LOWORD(l) == HTCLIENT) { SetCursor(LoadCursor(NULL, IDC_ARROW)); return TRUE; }
+        if (m == 0x00FF) {   /* WM_INPUT: AVP2's 2018 community client (AVP2P5.REZ) turns the view by raw mouse input */
+            static int nraw;
+            if (nraw++ == 0) rlog("dev panel: raw mouse input held back from the game");
+            return DefWindowProcA(h, m, w, l);
+        }
         if (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) {
             POINT pt;
             pt.x = (short)LOWORD(l); pt.y = (short)HIWORD(l);
