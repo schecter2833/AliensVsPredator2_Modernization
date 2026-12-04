@@ -586,6 +586,9 @@ static float vm_anchor_shear(float u)
         t = u < -1 ? -1 : u;
     return t * (A - 1.0f) * g_view.vmanchor / 100.0f * h43;
 }
+static const void *g_vm_shear_obj[8];
+static float g_vm_shear[8];
+static int g_vm_shear_next;
 static float vm_anchor_dx(float cx, float cz)
 {
     float h43 = tanf(g_cur_yfov * 0.5f) * (4.0f / 3.0f);
@@ -4978,6 +4981,12 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                 }
             }
         }
+        float vm_su = 0, vm_sh = 0;
+        uint32_t vm_su_n = 0;
+        {   /* the move found for this object last frame (vm_anchor_shear) */
+            int q;
+            for (q = 0; q < 8; q++) if (g_vm_shear_obj[q] == (const void *)o) { vm_sh = g_vm_shear[q]; break; }
+        }
         for (pi = 0; pi < npieces; pi++) {
             const uint8_t *pc = RDPTR(pieces, pi * 4), *verts, *tris;
             uint32_t nverts, ntris, vi, ti, skin;
@@ -5117,7 +5126,10 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                     float cz = c[0] * cf[0] + c[1] * cf[1] + c[2] * cf[2];
                     if (cz > 0.5f) { su += (c[0] * cr[0] + c[1] * cr[1] + c[2] * cr[2]) / (cz * h43); sz += cz; nu++; }
                 }
-                sh = nu && (vm_stretch || sz / nu < 150.0f) ? vm_anchor_shear(su / nu) : 0;
+                /* the whole object moves alike (the pistol and the hand holding it are separate pieces), by where its
+                   pieces' middle was last frame; a muzzle flash model by its own place */
+                if (vm_stretch) { vm_su += su; vm_su_n += nu; sh = vm_sh; }
+                else sh = nu && sz / nu < 150.0f ? vm_anchor_shear(su / nu) : 0;
                 if (sh != 0) for (q2 = 0; q2 < nverts; q2++) {
                     float *wq = skinned + q2 * 3;
                     float c[3] = { wq[0] - campos[0], wq[1] - campos[1], wq[2] - campos[2] };
@@ -5341,6 +5353,12 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             list[nd].count = nv_out - list[nd].first;
             g_pf_models++;
             nd++;
+        }
+        if (vm_su_n) {   /* this object's place across the screen, for its move next frame (all its pieces alike) */
+            int q;
+            for (q = 0; q < 8 && g_vm_shear_obj[q] != (const void *)o; q++) ;
+            if (q == 8) { q = g_vm_shear_next; g_vm_shear_next = (g_vm_shear_next + 1) & 7; g_vm_shear_obj[q] = o; }
+            g_vm_shear[q] = vm_anchor_shear(vm_su / vm_su_n);
         }
     }
     if (nb && nv_out > g_mw_last) { prof_begin(PF_WELD); g_mw_obj = g_nvis_objs ? g_vis_objs[g_nvis_objs - 1] : NULL; weld_model(g_mw_pos_src, nb, g_mw_last, nv_out); prof_end(PF_WELD); }   /* the last model's pieces */
