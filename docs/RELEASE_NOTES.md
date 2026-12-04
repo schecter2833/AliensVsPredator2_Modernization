@@ -85,7 +85,7 @@ smoother and more detailed characters, sharp menus, and a Graphics menu crash fi
 - Each model is smoothed as one piece, so faces and heads don't split apart.
 - `avp2m_smoothdetail` sets how finely they are subdivided (160 by default; higher is finer).
 - Small details (teeth, claws) keep their shape.
-- **Home** turns it off and on.
+- **]** turns it off and on (was Home; `avp2m_smoothkey` picks another key).
 - Tell us about gaps, puffy parts or flicker.
 
 ### Being tested: displacement

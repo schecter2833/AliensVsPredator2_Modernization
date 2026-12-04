@@ -513,7 +513,7 @@ static ID3D11Buffer       *g_mdl_nvb;            /* model normals (welded by pos
 static D3D_FEATURE_LEVEL   g_fl;
 static int g_smooth_human = 30, g_smooth_pred = 30;   /* avp2m_smoothhuman, avp2m_smoothpred: their share of it, percent */
 static int g_smooth = 100;                       /* cvar avp2m_smooth: model smoothing strength in percent, 0 off */
-static int g_smooth_off;                         /* toggled with avp2m_smoothkey (default Home) */
+static int g_smooth_off;                         /* toggled with avp2m_smoothkey (default ]) */
 static int g_displace = 100;                     /* cvar avp2m_displace: displacement on smoothed models, percent */
 static int g_displace_off;                       /* toggled with avp2m_displacekey (default Page Up) */
 static ID3D11Buffer       *g_cb3d, *g_cbdl;
@@ -8711,11 +8711,11 @@ static void present_frame(void)
             if (!dheld) { dheld = 1; g_displace_off = !g_displace_off; rlog("displacement %s (avp2m_displacekey)", g_displace_off ? "off" : "on"); }
         } else dheld = 0;
     }
-    {   /* avp2m_smoothkey (virtual-key code, default 36: Home; 0 disables) turns model smoothing off and on */
+    {   /* avp2m_smoothkey (virtual-key code, default 221: ] ; 0 disables) turns model smoothing off and on */
         static int skey = -1, sheld;
         static DWORD lasts;
         DWORD now = GetTickCount();
-        if (skey < 0 || now - lasts > 2000) { skey = cvar_int("avp2m_smoothkey", 36); lasts = now; }
+        if (skey < 0 || now - lasts > 2000) { skey = cvar_int("avp2m_smoothkey", 221); lasts = now; }
         if (skey > 0 && skey < 256 && g_hwnd && GetForegroundWindow() == g_hwnd && (GetAsyncKeyState(skey) & 0x8000)) {
             if (!sheld) { sheld = 1; g_smooth_off = !g_smooth_off; rlog("model smoothing %s (avp2m_smoothkey)", g_smooth_off ? "off" : "on"); }
         } else sheld = 0;

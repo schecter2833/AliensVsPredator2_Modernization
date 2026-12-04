@@ -102,7 +102,7 @@ When it's done you can delete the `avp2m_texwork` folder. Keep `mods\textures`. 
 | `avp2m_surfmods 0/1` | upscaled menu art off / on |
 | `avp2m_surfdump 1` | collect menu art for `UPSCALE_MENUS.bat` |
 | End | normal maps off and on |
-| Home | model smoothing off and on |
+| ] | model smoothing off and on (`avp2m_smoothkey`, virtual-key code 221) |
 | Page Up | displacement off and on |
 
 **Height maps for displacement:** `PACK_TEXTURES.bat` makes them for character skins. If your textures
