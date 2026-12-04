@@ -161,24 +161,28 @@ static int   g_xs_valid;               /* the scene's highlights were written th
 static int   g_hdr_scene_frame;        /* this frame showed a level (g_level_frame, kept past its reset) */
 static float g_exposure = 1.0f;         /* cvar avp2m_exposure x100 */
 static const char k_hlsl_tm[] =
-    "cbuffer T : register(b0) { float4 p; };\n"   /* x exposure, y mode */
+    "cbuffer T : register(b0) { float4 p; float4 q; };\n"   /* p: x exposure, y mode; q: xy 1/target size, z glow */
     "Texture2D t : register(t0); SamplerState s : register(s0);\n"
     "struct VO { float4 p : SV_Position; float2 uv : TEXCOORD; };\n"
     "VO vs(uint id : SV_VertexID) { VO o; float2 q = float2((id << 1) & 2, id & 2);\n"
     "  o.uv = q; o.p = float4(q * float2(2, -2) + float2(-1, 1), 0, 1); return o; }\n"
     "float3 aces(float3 x) { return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)); }\n"
+    /* glow (avp2m_bloom): the blurred light above the threshold, a little more saturated so flares stay coloured */
+    "Texture2D bl : register(t2); SamplerState sb : register(s2);\n"
+    "float3 glow(float2 px) { if (q.z <= 0) return 0; float3 b = bl.SampleLevel(sb, px * q.xy, 0).rgb * q.z;\n"
+    "  float l = dot(b, float3(0.2126, 0.7152, 0.0722)); return max(lerp(l.xxx, b, 1.35), 0); }\n"
     /* pixel for pixel (the float target is the game target's size), so a scene in part of the screen maps right */
     "float4 ps(VO i) : SV_Target { float3 c = t.Load(int3(i.p.xy, 0)).rgb * p.x;\n"
     /* the game's art is authored in display (gamma) space: tone map in linear, then back */
-    "  float3 lin = pow(max(c, 0), 2.2);\n"
-    "  float3 m = p.y > 1.5 ? lin / (1 + lin) * 1.25 : aces(lin * 0.8);\n"
+    "  float3 lin = pow(max(c, 0), 2.2) * 0.8 + glow(i.p.xy);\n"
+    "  float3 m = p.y > 1.5 ? lin / 0.8 / (1 + lin / 0.8) * 1.25 : aces(lin);\n"
     "  return float4(pow(saturate(m), 1 / 2.2), 1); }\n"
     /* HDR display output (avp2m_hdrout): the same tone mapped picture, plus what lies beyond white (muzzle
        flashes, lamps) in a second target, with the tone mapped brightness in its alpha so the final pass can
        tell where the HUD was drawn over it */
     "struct PO { float4 sdr : SV_Target0; float4 xs : SV_Target1; };\n"
     "PO ps_x(VO i) { PO o; float3 c = t.Load(int3(i.p.xy, 0)).rgb * p.x;\n"
-    "  float3 lin = pow(max(c, 0), 2.2) * 0.8;\n"
+    "  float3 lin = pow(max(c, 0), 2.2) * 0.8 + glow(i.p.xy);\n"
     "  float3 m = p.y > 1.5 ? lin / 0.8 / (1 + lin / 0.8) * 1.25 : aces(lin);\n"
     "  o.sdr = float4(pow(saturate(m), 1 / 2.2), 1);\n"
     /* what the SDR curve squeezed: the scene's light above the tone mapped value, from the upper mid tones up */
@@ -198,6 +202,40 @@ static const char k_hlsl_tm[] =
     "    float hd = max(hp.y - hp.x, 1);\n"
     "    o += hd * (1 - exp(-x.rgb * hp.x / hd)) * w; }\n"
     "  return float4(o / 80, 1); }\n";
+/* Glow (cvar avp2m_bloom, percent; 100 with HDR output, else 0): the scene's light above avp2m_bloomthr (x100,
+   in tone map input units) is blurred down a chain of half-size targets and back up (the dual filter of
+   Bjorge, SIGGRAPH 2015) and added before the tone map, so flares, muzzle flashes and lamps bleed light. */
+#define BLOOM_LEVELS 6
+static ID3D11Texture2D          *g_bl_tex[BLOOM_LEVELS];
+static ID3D11RenderTargetView   *g_bl_rtv[BLOOM_LEVELS];
+static ID3D11ShaderResourceView *g_bl_srv[BLOOM_LEVELS];
+static uint32_t g_bl_w[BLOOM_LEVELS], g_bl_h[BLOOM_LEVELS], g_bl_srcw, g_bl_srch;
+static int g_bl_n;
+static ID3D11PixelShader *g_ps_bl_pre, *g_ps_bl_down, *g_ps_bl_up;
+static ID3D11Buffer *g_cb_bl;
+static int g_bloom, g_bloom_thr = 90;
+static const char k_hlsl_bloom[] =
+    "cbuffer B : register(b0) { float4 bp; };\n"   /* xy: tap spacing (uv), z: threshold or level weight, w: exposure */
+    "Texture2D t : register(t0); SamplerState s : register(s0);\n"
+    "struct VO { float4 p : SV_Position; float2 uv : TEXCOORD; };\n"
+    "float3 tap(float2 uv) { return t.SampleLevel(s, uv, 0).rgb; }\n"
+    "float3 bright(float2 uv) { float3 c = pow(max(tap(uv) * bp.w, 0), 2.2) * 0.8;\n"
+    "  float l = max(c.r, max(c.g, c.b)); float k = bp.z * 0.5;\n"
+    "  float q = clamp(l - bp.z + k, 0, 2 * k); q = q * q / (4 * k + 1e-4);\n"
+    "  return c * max(q, l - bp.z) / max(l, 1e-4); }\n"
+    /* first step: four taps, each weighted down by its brightness so single hot pixels do not flicker */
+    "float4 ps_pre(VO i) : SV_Target { float2 d = bp.xy;\n"
+    "  float3 a = bright(i.uv - d), b = bright(i.uv + d), c = bright(i.uv + float2(d.x, -d.y)), e = bright(i.uv + float2(-d.x, d.y));\n"
+    "  float wa = 1 / (1 + max(a.r, max(a.g, a.b)) * 0.25), wb = 1 / (1 + max(b.r, max(b.g, b.b)) * 0.25);\n"
+    "  float wc = 1 / (1 + max(c.r, max(c.g, c.b)) * 0.25), we = 1 / (1 + max(e.r, max(e.g, e.b)) * 0.25);\n"
+    "  return float4((a * wa + b * wb + c * wc + e * we) / (wa + wb + wc + we), 1); }\n"
+    "float4 ps_down(VO i) : SV_Target { float2 d = bp.xy;\n"
+    "  float3 c = tap(i.uv) * 4 + tap(i.uv - d) + tap(i.uv + d) + tap(i.uv + float2(d.x, -d.y)) + tap(i.uv + float2(-d.x, d.y));\n"
+    "  return float4(c / 8, 1); }\n"
+    "float4 ps_up(VO i) : SV_Target { float2 d = bp.xy;\n"
+    "  float3 c = tap(i.uv + float2(-2 * d.x, 0)) + tap(i.uv + float2(2 * d.x, 0)) + tap(i.uv + float2(0, -2 * d.y)) + tap(i.uv + float2(0, 2 * d.y))\n"
+    "    + (tap(i.uv - d) + tap(i.uv + d) + tap(i.uv + float2(d.x, -d.y)) + tap(i.uv + float2(-d.x, d.y))) * 2;\n"
+    "  return float4(c / 12 * bp.z, 1); }\n";
 static ID3D11RenderTargetView   *g_rt_rtv;
 static ID3D11ShaderResourceView *g_rt_srv;
 
@@ -873,7 +911,19 @@ static int create_shaders(void)
                         ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(b2), ID3D10Blob_GetBufferSize(b2), NULL, &g_ps_hdrout);
                         ID3D10Blob_Release(b2);
                     } else rlog("HDR output: final pass shader failed: %s", e2 ? (char *)ID3D10Blob_GetBufferPointer(e2) : "?");
-                    if (e2) ID3D10Blob_Release(e2);
+                    if (e2) { ID3D10Blob_Release(e2); e2 = NULL; }
+                    {
+                        static const char *const ent[3] = { "ps_pre", "ps_down", "ps_up" };
+                        ID3D11PixelShader **dst[3] = { &g_ps_bl_pre, &g_ps_bl_down, &g_ps_bl_up };
+                        int k;
+                        for (k = 0; k < 3; k++) {
+                            if (SUCCEEDED(compile(k_hlsl_bloom, sizeof(k_hlsl_bloom) - 1, "avp2mbloom", NULL, NULL, ent[k], "ps_4_0", 0, 0, &b2, &e2))) {
+                                ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(b2), ID3D10Blob_GetBufferSize(b2), NULL, dst[k]);
+                                ID3D10Blob_Release(b2);
+                            } else rlog("glow shader %s failed: %s", ent[k], e2 ? (char *)ID3D10Blob_GetBufferPointer(e2) : "?");
+                            if (e2) { ID3D10Blob_Release(e2); e2 = NULL; }
+                        }
+                    }
                 }
             } else {
                 rlog("tone map shader compile failed: %s (HDR unavailable)", err ? (char *)ID3D10Blob_GetBufferPointer(err) : "?");
@@ -979,8 +1029,10 @@ static int create_objects(void)
     if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cbw))) return 0;
     bd.ByteWidth = 16 + 32 * 16 + 32 + 64 + 48;   /* dynamic lights: count/scale, 16 positions+radius, 16 colours; sun dir, colour; fog */
     if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cbdl))) return 0;
-    bd.ByteWidth = 16;
+    bd.ByteWidth = 32;
     ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cb_tm);
+    bd.ByteWidth = 16;
+    ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cb_bl);
     bd.ByteWidth = 32;
     ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cb_hdr);
     bd.ByteWidth = 80;   /* mld, msp, mcam, camera right, camera up */
@@ -1224,6 +1276,96 @@ static void pg_map(D3D11_VIEWPORT *v)
     v->TopLeftY = (v->TopLeftY - g_pg_y0) * g_pg_k;
     v->Width *= g_pg_k;
     v->Height *= g_pg_k;
+}
+
+static void bloom_release(void)
+{
+    int k;
+    for (k = 0; k < BLOOM_LEVELS; k++) {
+        SAFE_RELEASE(g_bl_rtv[k], ID3D11RenderTargetView);
+        SAFE_RELEASE(g_bl_srv[k], ID3D11ShaderResourceView);
+        SAFE_RELEASE(g_bl_tex[k], ID3D11Texture2D);
+    }
+    g_bl_n = 0;
+    g_bl_srcw = g_bl_srch = 0;
+}
+
+/* builds the glow chain from the scene target (sw x sh); returns the finished half size glow or NULL */
+static ID3D11ShaderResourceView *bloom_run(ID3D11ShaderResourceView *src, uint32_t sw, uint32_t sh)
+{
+    D3D11_VIEWPORT keep, v;
+    UINT nv = 1;
+    ID3D11ShaderResourceView *none = NULL;
+    D3D11_MAPPED_SUBRESOURCE m;
+    float bf[4] = { 0, 0, 0, 0 };
+    int k;
+    if (!g_ps_bl_pre || !g_ps_bl_down || !g_ps_bl_up || !g_cb_bl || !g_vs_fs || sw < 32 || sh < 32) return NULL;
+    if (sw != g_bl_srcw || sh != g_bl_srch) {
+        uint32_t w = sw, h = sh;
+        bloom_release();
+        for (k = 0; k < BLOOM_LEVELS; k++) {
+            D3D11_TEXTURE2D_DESC td;
+            w = (w + 1) / 2; h = (h + 1) / 2;
+            if (w < 4 || h < 4) break;
+            memset(&td, 0, sizeof td);
+            td.Width = w; td.Height = h; td.MipLevels = td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_R11G11B10_FLOAT; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+            td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+            if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &g_bl_tex[k]))) break;
+            ID3D11Device_CreateRenderTargetView(g_dev, (ID3D11Resource *)g_bl_tex[k], NULL, &g_bl_rtv[k]);
+            ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)g_bl_tex[k], NULL, &g_bl_srv[k]);
+            if (!g_bl_rtv[k] || !g_bl_srv[k]) break;
+            g_bl_w[k] = w; g_bl_h[k] = h;
+            g_bl_n = k + 1;
+        }
+        g_bl_srcw = sw; g_bl_srch = sh;
+        rlog("glow: %d levels from %lux%lu", g_bl_n, (unsigned long)sw, (unsigned long)sh);
+    }
+    if (g_bl_n < 2) return NULL;
+    ID3D11DeviceContext_RSGetViewports(g_ctx, &nv, &keep);
+    ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_off, 0);
+    ID3D11DeviceContext_IASetInputLayout(g_ctx, NULL);
+    ID3D11DeviceContext_IASetPrimitiveTopology(g_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_VSSetShader(g_ctx, g_vs_fs, NULL, 0);
+    ID3D11DeviceContext_PSSetConstantBuffers(g_ctx, 0, 1, &g_cb_bl);
+    ID3D11DeviceContext_PSSetSamplers(g_ctx, 0, 1, &g_samp_linear);
+    v.TopLeftX = v.TopLeftY = 0; v.MinDepth = 0; v.MaxDepth = 1;
+    /* down: scene -> level 0 (bright part), then each level from the one above */
+    for (k = 0; k < g_bl_n; k++) {
+        uint32_t iw = k ? g_bl_w[k - 1] : sw, ih = k ? g_bl_h[k - 1] : sh;
+        ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &none);
+        ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, &g_bl_rtv[k], NULL);
+        ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
+        v.Width = (float)g_bl_w[k]; v.Height = (float)g_bl_h[k];
+        ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &v);
+        if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_cb_bl, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+            float *b = (float *)m.pData;
+            b[0] = 1.0f / iw; b[1] = 1.0f / ih; b[2] = g_bloom_thr / 100.0f; b[3] = g_exposure;
+            ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cb_bl, 0);
+        }
+        ID3D11DeviceContext_PSSetShader(g_ctx, k ? g_ps_bl_down : g_ps_bl_pre, NULL, 0);
+        ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, k ? &g_bl_srv[k - 1] : &src);
+        ID3D11DeviceContext_Draw(g_ctx, 3, 0);
+    }
+    /* up: each level added onto the one above it */
+    for (k = g_bl_n - 2; k >= 0; k--) {
+        ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &none);
+        ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, &g_bl_rtv[k], NULL);
+        ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_ADD], bf, 0xFFFFFFFFu);
+        v.Width = (float)g_bl_w[k]; v.Height = (float)g_bl_h[k];
+        ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &v);
+        if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_cb_bl, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+            float *b = (float *)m.pData;
+            b[0] = 0.5f / g_bl_w[k + 1]; b[1] = 0.5f / g_bl_h[k + 1]; b[2] = 1.0f; b[3] = g_exposure;
+            ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cb_bl, 0);
+        }
+        ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_bl_up, NULL, 0);
+        ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &g_bl_srv[k + 1]);
+        ID3D11DeviceContext_Draw(g_ctx, 3, 0);
+    }
+    ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &none);
+    if (nv) ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &keep);
+    return g_bl_srv[0];
 }
 
 static void release_backbuffer_view(void)
@@ -1470,6 +1612,11 @@ static void release_device(void)
     SAFE_RELEASE(g_ps_hdrout, ID3D11PixelShader);
     SAFE_RELEASE(g_cb_hdr, ID3D11Buffer);
     SAFE_RELEASE(g_cb_tm, ID3D11Buffer);
+    SAFE_RELEASE(g_cb_bl, ID3D11Buffer);
+    SAFE_RELEASE(g_ps_bl_pre, ID3D11PixelShader);
+    SAFE_RELEASE(g_ps_bl_down, ID3D11PixelShader);
+    SAFE_RELEASE(g_ps_bl_up, ID3D11PixelShader);
+    bloom_release();
     avp2m_fsr_release();
     SAFE_RELEASE(g_cbw, ID3D11Buffer);
     SAFE_RELEASE(g_spr_vb, ID3D11Buffer);
@@ -6307,6 +6454,10 @@ static void render_world(const uint8_t *sd)
             if (!(g_model_sat > 0.05f && g_model_sat < 8.0f)) g_model_sat = 2.0f;
             g_exposure = (float)cvar_int("avp2m_exposure", 100) / 100.0f;
             if (!(g_exposure > 0.05f && g_exposure < 16.0f)) g_exposure = 1.0f;
+            g_bloom = cvar_int("avp2m_bloom", g_hdr_out ? 100 : 0);
+            if (g_bloom < 0) g_bloom = 0; if (g_bloom > 1000) g_bloom = 1000;
+            g_bloom_thr = cvar_int("avp2m_bloomthr", 90);
+            if (g_bloom_thr < 10) g_bloom_thr = 10; if (g_bloom_thr > 1000) g_bloom_thr = 1000;
             last = now;
         }
     }
@@ -6837,9 +6988,13 @@ static void render_world(const uint8_t *sd)
     }
 
     if (hdr_on) {   /* tone map the scene into the game target; the HUD is drawn on top later */
-        ID3D11ShaderResourceView *none[2] = { NULL, NULL };
+        ID3D11ShaderResourceView *none[3] = { NULL, NULL, NULL };
+        ID3D11ShaderResourceView *glow = NULL;
         D3D11_MAPPED_SUBRESOURCE tm;
+        D3D11_TEXTURE2D_DESC sdsc;
         int xs_on = 0;
+        ID3D11Texture2D_GetDesc(g_hdr_tex, &sdsc);
+        if (g_bloom > 0) glow = bloom_run(g_hdr_srv, sdsc.Width, sdsc.Height);
         if (g_hdr_out && g_ps_tm_x && g_hdr_tex) {   /* highlights for the HDR display, at the scene target's size */
             D3D11_TEXTURE2D_DESC hd, xd;
             ID3D11Texture2D_GetDesc(g_hdr_tex, &hd);
@@ -6864,6 +7019,8 @@ static void render_world(const uint8_t *sd)
         if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_cb_tm, 0, D3D11_MAP_WRITE_DISCARD, 0, &tm))) {
             float *t = (float *)tm.pData;
             t[0] = g_exposure; t[1] = (float)g_hdr; t[2] = t[3] = 0;
+            t[4] = 1.0f / sdsc.Width; t[5] = 1.0f / sdsc.Height;
+            t[6] = glow ? g_bloom / 100.0f * 0.8f / g_bl_n : 0; t[7] = 0;
             ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cb_tm, 0);
         }
         ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_off, 0);
@@ -6875,8 +7032,12 @@ static void render_world(const uint8_t *sd)
         ID3D11DeviceContext_PSSetConstantBuffers(g_ctx, 0, 1, &g_cb_tm);
         ID3D11DeviceContext_PSSetSamplers(g_ctx, 0, 1, &g_samp_point);
         ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &g_hdr_srv);
+        if (glow) {
+            ID3D11DeviceContext_PSSetShaderResources(g_ctx, 2, 1, &glow);
+            ID3D11DeviceContext_PSSetSamplers(g_ctx, 2, 1, &g_samp_linear);
+        }
         ID3D11DeviceContext_Draw(g_ctx, 3, 0);
-        ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 2, none);
+        ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 3, none);
         if (xs_on) ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, &g_rt_rtv, NULL);
     }
 
