@@ -214,6 +214,10 @@ static int g_bl_n;
 static ID3D11PixelShader *g_ps_bl_pre, *g_ps_bl_down, *g_ps_bl_up;
 static ID3D11Buffer *g_cb_bl;
 static int g_bloom, g_bloom_thr = 90;
+/* light sources made brighter in the scene's float target (so they glow and, on an HDR display, rise above
+   paper white): muzzle flashes (avp2m_glowmuzzle, percent, 300) and lamp flares and light beams, among them the
+   characters' flashlights (avp2m_glowlights, 200); with the HDR scene (avp2m_hdr) only */
+static int g_glow_muzzle = 300, g_glow_lights = 200, g_scene_hdr;
 static const char k_hlsl_bloom[] =
     "cbuffer B : register(b0) { float4 bp; };\n"   /* xy: tap spacing (uv), z: threshold or level weight, w: exposure */
     "Texture2D t : register(t0); SamplerState s : register(s0);\n"
@@ -283,6 +287,7 @@ typedef struct RTexture {
     uint32_t dtxflags;               /* DTX header flags (TextureData +0x18): 1 fullbright, 2 prefer 16-bit,
                                         0x80 / 0x100 prefer 4444 / 5551 */
     int has_alpha;                   /* stock keeps an alpha channel for it (else 565, alpha ignored) */
+    int emis;                        /* light source by name (glow): 0 unknown yet, 1 none, 2 muzzle flash, 3 lamp flare / beam */
     struct RTexture *next;
 } RTexture;
 static RTexture *g_textures;
@@ -771,7 +776,7 @@ static const char k_hlsl3d[] =
     "  if (sunc.w > 0.5 && i.c.a < 0.5) l += sunc.rgb * saturate(dot(Nb, sund.xyz));\n"
     "  float3 o = c.rgb * l * wt.rgb; o = lmscale.z > 0.5 ? o : saturate(o);\n"
     "  return wf.y > 0.5 ? float4(o * c.a * wt.a * fogf(i.wp) * lsc.rgb, 1) : float4(post(fogit(o, i.wp)), c.a * wt.a); }\n"
-    "float4 ps_spr(VO i) : SV_Target { float4 o = t.Sample(s, i.uv) * i.c;\n"
+    "float4 ps_spr(VO i) : SV_Target { float4 o = t.Sample(s, i.uv) * i.c; o.rgb *= wt.rgb;\n"
     "  if (wf.w > 0.5 && fogc.w > 0.5) { float3 fc = wf.z > 1.5 ? float3(1, 1, 1) : (wf.z > 0.5 ? float3(0, 0, 0) : fogc.rgb);\n"
     "    o.rgb = lerp(fc, o.rgb, fogf(i.wp)); }\n"
     "  if (wf.w > 0.5) o.rgb = wf.z > 1.5 ? o.rgb : (wf.z > 0.5 ? o.rgb * lsc.rgb : post(o.rgb));\n"
@@ -784,6 +789,7 @@ static const char k_hlsl3d[] =
     "float4 ps_mdl(VO i) : SV_Target { float4 c = t.Sample(s, i.uv); float3 N = mN(i);\n"
     "  float ml = dot(i.c.rgb, 0.333); float3 Nb = bumpNk(N, i.wp, i.uv, bumpk(c.rgb));\n"
     "  float3 o = hgrade(c.rgb * i.c.rgb * bumpg(N, Nb, sgrad(N, i.wp, ddx(ml), ddy(ml)), ml)) + sheen(N, Nb, i.wp, i.c.rgb, c.rgb) * c.a;\n"
+    "  if (mcu.w < 0) o *= -mcu.w;\n"
     "  return float4(post(fogit(lmscale.z > 0.5 ? o : saturate(o), i.wp)), c.a * i.c.a); }\n";
 
 static const char k_hlsl[] =
@@ -2093,6 +2099,7 @@ typedef void *(__cdecl *PFN_GetTexture)(void *shared, int *flag);
 typedef void (__cdecl *PFN_FreeTexture)(void *shared);
 
 static const char *tex_filename(const RTexture *t);
+static float emis_gain(RTexture *rt);
 
 /* A PNG under mods\textures\ with the texture's archive path replaces its picture (texmods.c). The game's
    texture keeps deciding sizes, alpha settings and flags; only the image the GPU samples changes.
@@ -4040,6 +4047,7 @@ static void set_model_light(const float *ld, const RTexture *tex)
         memcpy(o + 12, g_ml_cr, 16);
         memcpy(o + 16, g_ml_cu, 16);
         o[19] = tex && tex->gmode == 4 ? (float)g_human_grade / 100.0f : 0;   /* mcu.w: the humans' film grade */
+        if (tex && tex->gmode != 4) { float eg = emis_gain((RTexture *)tex); if (eg != 1.0f) o[19] = -eg; }   /* or, below 0, a light source's gain */
         o[15] = tex && tex->hsrv ? 1.0f : 0.0f;   /* mcr.w: the skin has a height map (displacement) */
         ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cbml, 0);
     }
@@ -5440,6 +5448,27 @@ static void *g_cv_vtbl[5] = { (void *)cv_draw, (void *)cv_setstate, (void *)cv_g
 static CanvasIface g_cv_iface = { g_cv_vtbl };
 
 /* The file a texture came from (SharedTexture +0x24 FileIdentifier, +0x1C its upper-case file name), or NULL. */
+static float emis_gain(RTexture *rt)
+{
+    if (!rt || !g_scene_hdr) return 1.0f;
+    if (!rt->emis) {
+        const char *nm = tex_filename(rt);
+        char up[300];
+        size_t i;
+        rt->emis = 1;
+        if (nm) {
+            for (i = 0; nm[i] && i < sizeof up - 1; i++) up[i] = (char)toupper((unsigned char)nm[i]);
+            up[i] = 0;
+            if ((strstr(up, "MUZZLEFX") || strstr(up, "MUZZLEFLASH")) && !strstr(up, "SMKPUFF") && !strstr(up, "BLACK"))
+                rt->emis = 2;
+            else if (strstr(up, "SFX\\FLARES\\") || strstr(up, "SFX/FLARES/") || strstr(up, "SFX\\POLYS\\BEAM") || strstr(up, "SFX/POLYS/BEAM"))
+                rt->emis = 3;
+            if (rt->emis > 1) rlog("glow: %s is a %s", nm, rt->emis == 2 ? "muzzle flash" : "lamp flare or beam");
+        }
+    }
+    return rt->emis == 2 ? g_glow_muzzle / 100.0f : rt->emis == 3 ? g_glow_lights / 100.0f : 1.0f;
+}
+
 static const char *tex_filename(const RTexture *t)
 {
     const uint8_t *st = (const uint8_t *)t->shared, *fi;
@@ -5771,13 +5800,17 @@ static void draw_sprites(const float *campos, const float *cr, const float *cu, 
     }
     {
         int cur = -1, curnd = 0;
+        float curg = 1.0f;
         for (i = 0; i < n; i++) {
-            if (list[i].blend != cur) {
+            float eg = list[i].blend == SPR_ADD || list[i].blend == SPR_ALPHA ? emis_gain(list[i].tex) : 1.0f;
+            if (list[i].blend != cur || eg != curg) {
                 cur = list[i].blend;
+                curg = eg;
                 {   /* fog like stock's sprites: additive ones towards black, multiplicative ones towards white */
-                    float fl[4] = { 1, 0, 0, 1 };
+                    float fl[4] = { 1, 0, 0, 1 }, tn[4];
                     fl[2] = cur == SPR_ADD ? 1.0f : cur == SPR_MUL ? 2.0f : 0.0f;
-                    set_world_rows_t(NULL, NULL, fl);
+                    tn[0] = tn[1] = tn[2] = eg; tn[3] = 1;   /* light sources brighter (glow) */
+                    set_world_rows_t(NULL, tn, fl);
                 }
                 ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[cur == SPR_ADD ? OPT2D_ADD : cur == SPR_MUL ? OPT2D_MULTIPLY :
                                                                    cur == SPR_SOLID ? OPT2D_SOLID : OPT2D_ALPHA],
@@ -6370,6 +6403,7 @@ static void render_world(const uint8_t *sd)
     float bf[4] = { 0, 0, 0, 0 };
     static int logged;
     int hdr_on = g_hdr && g_hdr_rtv && g_hdr_srv && g_ps_tonemap && g_vs_fs && g_cb_tm;
+    g_scene_hdr = hdr_on;
 
     if (!readable(sd, 0x100)) return;
     if (RD32(sd, SD_DRAWMODE) == 1) {
@@ -6457,6 +6491,8 @@ static void render_world(const uint8_t *sd)
             g_bloom = cvar_int("avp2m_bloom", g_hdr_out ? 100 : 0);
             if (g_bloom < 0) g_bloom = 0; if (g_bloom > 1000) g_bloom = 1000;
             g_bloom_thr = cvar_int("avp2m_bloomthr", 90);
+            g_glow_muzzle = cvar_int("avp2m_glowmuzzle", 300); if (g_glow_muzzle < 0) g_glow_muzzle = 0; if (g_glow_muzzle > 2000) g_glow_muzzle = 2000;
+            g_glow_lights = cvar_int("avp2m_glowlights", 200); if (g_glow_lights < 0) g_glow_lights = 0; if (g_glow_lights > 2000) g_glow_lights = 2000;
             if (g_bloom_thr < 10) g_bloom_thr = 10; if (g_bloom_thr > 1000) g_bloom_thr = 1000;
             last = now;
         }

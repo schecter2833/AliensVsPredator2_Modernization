@@ -18,6 +18,7 @@
 
 - `avp2m_hdrout 1` (with `avp2m_hdr` on and Windows HDR turned on): the game goes to an HDR display. The picture sits at paper white (`avp2m_paperwhite`; by default the same as Windows' SDR content brightness) and the 3D scene's highlights rise above it to `avp2m_peaknits` (1000): muzzle flashes, lamps, explosions. The HUD and menus stay at paper white.
 - Glow (`avp2m_bloom`): flares, muzzle flashes and lamps bleed coloured light. On by default with HDR output; `avp2m_bloom 100` turns it on in SDR too.
+- Muzzle flashes (`avp2m_glowmuzzle`, 300%) and lamp flares and flashlights (`avp2m_glowlights`, 200%) are brighter light sources with `avp2m_hdr` on, so they glow and reach the HDR display's peak.
 
 ### Humans less shiny
 
