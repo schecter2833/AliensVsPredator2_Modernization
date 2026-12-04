@@ -23,7 +23,7 @@
 
 ### View tuning panel
 
-- Press Delete in game: the mouse is freed and a panel shows sliders for the level's field of view and the first-person weapon's field of view and position. Changes show at once; closing the panel (Delete again) saves them to `avp2m_view.cfg`. `avp2m_devkey` picks another key.
+- Press Delete in game: the mouse is freed and a panel shows sliders for the level's field of view and the first-person weapon's field of view, size and position. Changes show at once; closing the panel (Delete again) saves them to `avp2m_view.cfg`. `avp2m_devkey` picks another key.
 
 ### Humans less shiny
 
