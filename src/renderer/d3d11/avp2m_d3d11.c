@@ -184,7 +184,7 @@ typedef struct RTexture {
     ID3D11ShaderResourceView *nsrv;
     ID3D11Texture2D *htex;           /* height map for displacement (a pack's <name>_h.dds), or NULL */
     ID3D11ShaderResourceView *hsrv;
-    float gloss, gpow, gmode;        /* sheen of this skin by its name: mode 1 wet (aliens), 2 metal and skin (predators) */
+    float gloss, gpow, gmode;        /* sheen of this skin by its name: mode 1 wet (aliens), 2 metal and skin (predators), 3 predaliens, 4 humans (matte) */
     float relief;                    /* normal-map strength for this skin (0: the default 1) */
     uint32_t w, h;                   /* uploaded size (top mip the engine gave us) */
     uint32_t bw, bh;                 /* DTX base size; larger when detail settings drop top mips */
@@ -475,7 +475,7 @@ static const char k_hlsl_pn[] =
     "  float a = lum4(uv, L, e), b = lum4(uv, L + 3, e * 8);\n"
     "  return clamp((a - b) * 4, -1, 1); }\n"
     /* world units at full height, by kind (msp.z): aliens most, predaliens, then predators and marines; eggs etc. by relief */
-    "float damp() { float g = msp.z; return pnp.w * (g > 2.5 ? 2.5 : g > 1.5 ? 0.6 : g > 0.5 ? 3.0 : 0) * (mcam.w > 0 ? mcam.w : 1); }\n"
+    "float damp() { float g = msp.z; return pnp.w * (g > 3.5 ? 0.6 : g > 2.5 ? 2.5 : g > 1.5 ? 0.6 : g > 0.5 ? 3.0 : 0) * (mcam.w > 0 ? mcam.w : 1); }\n"
     "struct VI { float3 p : POSITION; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 n : NORMAL; };\n"
     "struct CP { float3 wp : WPOS; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 n : NORMAL; float2 dc : DISP; };\n"
     "struct VO { float4 p : SV_Position; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 wp : TEXCOORD2; };\n"
@@ -575,7 +575,9 @@ static const char k_hlsl3d[] =
     "  return saturate(1 - (mx - mn) / max(mx, 0.05) * 3.5) * saturate((dot(alb, 0.333) - 0.18) * 4); }\n"
     /* metal (predator armour and mask, marine gear) gets a smoother surface than skin: a quarter of the relief;
        aliens 1.75 times as much as other surfaces */
-    "float bumpk(float3 alb) { return (msp.z > 2.5 ? lerp(0.45, 1.1, saturate((0.32 - dot(alb, 0.333)) * 5)) : msp.z > 1.5 ? 1 - 0.75 * metalof(alb) : (msp.z > 0.5 ? 1.75 : 1)) * (mcam.w > 0 ? mcam.w : 1); }\n"
+    /* humans (4): cloth and skin as matte as the level's surfaces, a softer relief so fabric doesn't crinkle
+       like plastic; bare metal a little smoother still */
+    "float bumpk(float3 alb) { return (msp.z > 3.5 ? 0.6 - 0.3 * metalof(alb) : msp.z > 2.5 ? lerp(0.45, 1.1, saturate((0.32 - dot(alb, 0.333)) * 5)) : msp.z > 1.5 ? 1 - 0.75 * metalof(alb) : (msp.z > 0.5 ? 1.75 : 1)) * (mcam.w > 0 ? mcam.w : 1); }\n"
     "float3 bumpNk(float3 N, float3 wp, float2 uv, float k) { if (lmscale.w <= 0) return N;\n"
     "  float2 mxy = nm.Sample(s, uv).xy * 2 - 1; float3 m = float3(mxy * lmscale.w * k, sqrt(saturate(1 - dot(mxy, mxy))));\n"
     "  float3 dp1 = ddx(wp), dp2 = ddy(wp); float2 du1 = ddx(uv), du2 = ddy(uv);\n"
@@ -637,6 +639,10 @@ static const char k_hlsl3d[] =
     "  float3 V = normalize(mcam.xyz - wp); float3 L = mld.w > 0.001 ? mld.xyz : V; float3 H = normalize(L + V);\n"
     "  float dl = mld.w > 0.001 ? 1.6 : 0.5; float nh = saturate(dot(Nb, H)); float fr = pow(1 - saturate(dot(Nb, V)), 4);\n"
     "  float3 tint = lit * 0.7 + 0.3 * dot(lit, 0.333);\n"
+    /* humans: no sheen on cloth or skin and no rim (the level's surfaces have none, and it read as plastic);
+       only clearly metallic pixels (grey, fairly bright) get a small highlight from a real light */
+    "  if (msp.z > 3.5) { float mt = metalof(alb); mt *= mt;\n"
+    "    return pow(nh, msp.y) * (mld.w > 0.001 ? 0.35 : 0) * mt * msp.x * lerp(float3(1, 1, 1), alb / max(dot(alb, 0.333), 0.05), 0.5) * tint; }\n"
     /* aliens: the highlight off a half-bumped normal and sharper, so a smooth dome breaks into wet streaks
        along the ridges instead of one broad plastic shine or sparkle; little sheen with no real light */
     "  if (msp.z < 1.5) { float nh2 = saturate(dot(normalize(Nb + mN0), H));\n"
@@ -1913,7 +1919,7 @@ static void set_gloss(RTexture *rt)
     } else if (strstr(up, "PRED")) {
         rt->gloss = 1.0f; rt->gpow = 18; rt->gmode = 2;
     } else if (strstr(up, "CHARACTERS\\MARINE\\") || strstr(up, "SP_MARINE") || strstr(up, "DUNYA")) {
-        rt->gloss = 0.4f; rt->gpow = 14; rt->gmode = 2;   /* sweaty skin and satin gear, grey metal parts sharper */
+        rt->gloss = 1.0f; rt->gpow = 40; rt->gmode = 4;   /* humans: matte like the level, only bare metal glints */
     }
 }
 

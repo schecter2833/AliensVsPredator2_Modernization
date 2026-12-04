@@ -8,6 +8,10 @@
 - `PACK_TEXTURES.bat` does it for anything it packs. If you packed before this release, run `SHARPEN_STARS.bat` once (about a minute per game).
 - These textures are kept uncompressed, because compression would blur the points again.
 
+### Humans less shiny
+
+- Marines and other humans no longer have a sheen or a bright rim: cloth and skin are as matte as the level's surfaces, with a softer relief so fabric doesn't crinkle like plastic. Only bare metal (grey, fairly bright parts) keeps a small highlight from a real light.
+
 ### Fixed
 
 - Primal Hunt: the Graphics options screen showed 640x480 instead of your resolution, and leaving it restarted the game at 640x480 with the original renderer (the desktop's resolution changed and the game hung). Primal Hunt's menu listed the display modes of the first renderer it found in the game folder, which is usually the original `d3d.ren`. It now lists only the modes of the renderer you are playing with.
