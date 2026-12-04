@@ -90,8 +90,9 @@ When it's done you can delete the `avp2m_texwork` folder. Keep `mods\textures`. 
 | `avp2m_hdrout` | 1: HDR display output (needs Windows HDR on and `avp2m_hdr`) |
 | `avp2m_bloom` | Glow around flares, muzzle flashes and lamps, percent (100 with HDR output, otherwise 0; needs `avp2m_hdr`) |
 | `avp2m_bloomthr` | How bright light must be to glow, x100 (90); lower makes more of the scene glow |
-| `avp2m_glowmuzzle` | Muzzle flash brightness with the HDR scene, percent (300); makes them glow and, on an HDR display, flash near peak |
-| `avp2m_glowlights` | Lamp flares and light beams, including the characters' flashlights, percent (200) |
+| `avp2m_glowmuzzle` | Muzzle flash brightness with the HDR scene, percent (180); makes them glow and, on an HDR display, flash near peak |
+| `avp2m_glowlights` | Lamp flares and light beams, including the characters' flashlights, percent (140) |
+| `avp2m_sprsat` | Colour of sprites and particles (flares, flashes, sparks, smoke), percent (140; 100 = as the game drew them) |
 | `avp2m_paperwhite` | HDR output: brightness of the picture and HUD in nits (0 = follow Windows' SDR content brightness slider; set a number to override) |
 | `avp2m_peaknits` | HDR output: how bright the scene's highlights may get, in nits (1000) |
 | `avp2m_smooth` | model smoothing strength in percent (100; being tested) |

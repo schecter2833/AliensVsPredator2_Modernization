@@ -215,9 +215,10 @@ static ID3D11PixelShader *g_ps_bl_pre, *g_ps_bl_down, *g_ps_bl_up;
 static ID3D11Buffer *g_cb_bl;
 static int g_bloom, g_bloom_thr = 90;
 /* light sources made brighter in the scene's float target (so they glow and, on an HDR display, rise above
-   paper white): muzzle flashes (avp2m_glowmuzzle, percent, 300) and lamp flares and light beams, among them the
-   characters' flashlights (avp2m_glowlights, 200); with the HDR scene (avp2m_hdr) only */
-static int g_glow_muzzle = 300, g_glow_lights = 200, g_scene_hdr;
+   paper white): muzzle flashes (avp2m_glowmuzzle, percent, 180) and lamp flares and light beams, among them the
+   characters' flashlights (avp2m_glowlights, 140); with the HDR scene (avp2m_hdr) only */
+static int g_glow_muzzle = 180, g_glow_lights = 140, g_scene_hdr;
+static int g_spr_sat = 140;   /* avp2m_sprsat: colour of sprites and particles, percent (140) */
 static const char k_hlsl_bloom[] =
     "cbuffer B : register(b0) { float4 bp; };\n"   /* xy: tap spacing (uv), z: threshold or level weight, w: exposure */
     "Texture2D t : register(t0); SamplerState s : register(s0);\n"
@@ -776,7 +777,9 @@ static const char k_hlsl3d[] =
     "  if (sunc.w > 0.5 && i.c.a < 0.5) l += sunc.rgb * saturate(dot(Nb, sund.xyz));\n"
     "  float3 o = c.rgb * l * wt.rgb; o = lmscale.z > 0.5 ? o : saturate(o);\n"
     "  return wf.y > 0.5 ? float4(o * c.a * wt.a * fogf(i.wp) * lsc.rgb, 1) : float4(post(fogit(o, i.wp)), c.a * wt.a); }\n"
-    "float4 ps_spr(VO i) : SV_Target { float4 o = t.Sample(s, i.uv) * i.c; o.rgb *= wt.rgb;\n"
+    "float4 ps_spr(VO i) : SV_Target { float4 o = t.Sample(s, i.uv) * i.c;\n"
+    /* wt: rgb a light source's gain, a the sprites' colour (avp2m_sprsat) */
+    "  o.rgb = max(lerp(dot(o.rgb, float3(0.2126, 0.7152, 0.0722)).xxx, o.rgb, wt.a), 0) * wt.rgb;\n"
     "  if (wf.w > 0.5 && fogc.w > 0.5) { float3 fc = wf.z > 1.5 ? float3(1, 1, 1) : (wf.z > 0.5 ? float3(0, 0, 0) : fogc.rgb);\n"
     "    o.rgb = lerp(fc, o.rgb, fogf(i.wp)); }\n"
     "  if (wf.w > 0.5) o.rgb = wf.z > 1.5 ? o.rgb : (wf.z > 0.5 ? o.rgb * lsc.rgb : post(o.rgb));\n"
@@ -5809,7 +5812,7 @@ static void draw_sprites(const float *campos, const float *cr, const float *cu, 
                 {   /* fog like stock's sprites: additive ones towards black, multiplicative ones towards white */
                     float fl[4] = { 1, 0, 0, 1 }, tn[4];
                     fl[2] = cur == SPR_ADD ? 1.0f : cur == SPR_MUL ? 2.0f : 0.0f;
-                    tn[0] = tn[1] = tn[2] = eg; tn[3] = 1;   /* light sources brighter (glow) */
+                    tn[0] = tn[1] = tn[2] = eg; tn[3] = g_spr_sat / 100.0f;   /* light sources brighter (glow) */
                     set_world_rows_t(NULL, tn, fl);
                 }
                 ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[cur == SPR_ADD ? OPT2D_ADD : cur == SPR_MUL ? OPT2D_MULTIPLY :
@@ -6491,8 +6494,9 @@ static void render_world(const uint8_t *sd)
             g_bloom = cvar_int("avp2m_bloom", g_hdr_out ? 100 : 0);
             if (g_bloom < 0) g_bloom = 0; if (g_bloom > 1000) g_bloom = 1000;
             g_bloom_thr = cvar_int("avp2m_bloomthr", 90);
-            g_glow_muzzle = cvar_int("avp2m_glowmuzzle", 300); if (g_glow_muzzle < 0) g_glow_muzzle = 0; if (g_glow_muzzle > 2000) g_glow_muzzle = 2000;
-            g_glow_lights = cvar_int("avp2m_glowlights", 200); if (g_glow_lights < 0) g_glow_lights = 0; if (g_glow_lights > 2000) g_glow_lights = 2000;
+            g_glow_muzzle = cvar_int("avp2m_glowmuzzle", 180); if (g_glow_muzzle < 0) g_glow_muzzle = 0; if (g_glow_muzzle > 2000) g_glow_muzzle = 2000;
+            g_spr_sat = cvar_int("avp2m_sprsat", 140); if (g_spr_sat < 0) g_spr_sat = 0; if (g_spr_sat > 400) g_spr_sat = 400;
+            g_glow_lights = cvar_int("avp2m_glowlights", 140); if (g_glow_lights < 0) g_glow_lights = 0; if (g_glow_lights > 2000) g_glow_lights = 2000;
             if (g_bloom_thr < 10) g_bloom_thr = 10; if (g_bloom_thr > 1000) g_bloom_thr = 1000;
             last = now;
         }
