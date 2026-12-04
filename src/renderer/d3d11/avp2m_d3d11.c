@@ -331,7 +331,7 @@ static float g_cur_yfov_game, g_level_aspect;   /* the game's own vertical FOV o
 static float g_cur_yfov, g_cur_xfov;  /* (defined with the scene state below) */
 typedef struct { float pos[3], rot[4], xfov, yfov, nearz, farz; int hdr_on; } g_cam_t;
 static g_cam_t g_cam;   /* the last camera write_camera made */
-static void write_camera_near(float nearz);
+static void write_camera_near(float nearz, float farz);
 static void view_init(void);
 static void view_save(void);
 static void dev_toggle(void);
@@ -5296,7 +5296,8 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             }
             list[nd].ld[4] = penv ? 0.0f : 1.0f;
             list[nd].pn = !penv && tex && tex->gmode > 0 && nb != NULL;   /* characters (skins with a sheen type) */
-            list[nd].rc = (RD32(o, OBJ_FLAGS) & 0x40) != 0;   /* "really close": the first-person weapon and hands */
+            /* "really close": the first-person weapon and hands (in levels; menus' camera-space characters stay as they were) */
+            list[nd].rc = g_level_frame && (RD32(o, OBJ_FLAGS) & 0x40) != 0;
             g_pf_pn += list[nd].pn ? 1 : 0;
             list[nd].tex = tex;
             list[nd].env = penv;
@@ -5395,7 +5396,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         ntrans = 0; envon = 0; rcull = 0; pnon = 0;
         v1.MinDepth = 0.0f; v1.MaxDepth = 0.002f;
         ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &v1);
-        write_camera_near(0.01f);
+        write_camera_near(0.01f, 1000.0f);   /* a short far plane: the depth range of their own is small */
         ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_ms ? g_ps_ms : g_ps3d, NULL, 0);
         ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_mdl_nodepth ? g_ds_off : g_ds_on, 0);
         ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
@@ -5459,7 +5460,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
     }
     if (nrc && nvp) {
         ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &vp0);
-        write_camera_near(g_cam.nearz);
+        write_camera_near(g_cam.nearz, g_cam.farz);
     }
     prof_end(PF_DRAWS);
 }
@@ -6250,13 +6251,13 @@ static void write_camera(const float *pos, const float *rot, float xfov, float y
 }
 
 /* the last camera again with another near plane (the really-close objects: stock ReallyCloseNearZ, 0.01) */
-static void write_camera_near(float nearz)
+static void write_camera_near(float nearz, float farz)
 {
     float pos[3], rot[4], r[3], u[3], f[3];
-    float n0 = g_cam.nearz;
+    float n0 = g_cam.nearz, f0 = g_cam.farz;
     memcpy(pos, g_cam.pos, 12); memcpy(rot, g_cam.rot, 16);
-    write_camera(pos, rot, g_cam.xfov, g_cam.yfov, nearz, g_cam.farz, g_cam.hdr_on, r, u, f);
-    g_cam.nearz = n0;   /* the scene's own near plane stays what the next write_camera_near(g_cam.nearz) puts back */
+    write_camera(pos, rot, g_cam.xfov, g_cam.yfov, nearz, farz, g_cam.hdr_on, r, u, f);
+    g_cam.nearz = n0; g_cam.farz = f0;   /* the scene's own planes stay what write_camera_near(g_cam.nearz, g_cam.farz) puts back */
 }
 
 /* Sky (draw mode 1): SceneDesc +0x84/+0x90 sky box min/max, +0x9C/+0xA8 sky
