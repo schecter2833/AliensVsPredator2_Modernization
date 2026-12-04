@@ -34,6 +34,7 @@ static const struct MouseSite k_mouse[2] = {
 
 volatile int32_t g_mouse_on;
 volatile int32_t g_mouse_hold;
+volatile int32_t g_mouse_held_n;
 float g_mouse_gain = 2.0f;
 
 uint32_t __cdecl avp2m_mouse_past(void) { return GetTickCount() - 0x40000000u; }
@@ -49,7 +50,7 @@ __asm__(".text\n.globl _avp2m_mouse_thunk\n_avp2m_mouse_thunk:\n"
         "  push %eax\n  push %ecx\n  push %edx\n  call _avp2m_mouse_past\n  movl %eax, 0xF8(%edi)\n"
         "  pop %edx\n  pop %ecx\n  pop %eax\n  popfl\n  ret\n"
         /* held (the renderer's dev panel is open): no motion at all */
-        "2:\n  fstp %st(0)\n  fldz\n"
+        "2:\n  fstp %st(0)\n  fldz\n  lock incl _g_mouse_held_n\n"
         "  push %eax\n  push %ecx\n  push %edx\n  call _avp2m_mouse_past\n  movl %eax, 0xF8(%edi)\n"
         "  pop %edx\n  pop %ecx\n  pop %eax\n  popfl\n  ret\n"
         "1:\n  fadds 0xEC(%edi)\n  popfl\n  ret\n");
@@ -97,6 +98,12 @@ int avp2m_mouse_fix(int on, int gain_pct, void (*log)(const char *))
 int avp2m_mouse_hold(int on, void (*log)(const char *))
 {
     int ok = install(log, "mouse: input_ReadActions patched so the view can be held still (dev panel)");
+    if (!on && g_mouse_hold && log) {
+        char b[96];
+        wsprintfA(b, "dev panel: the engine's mouse axes were zeroed %ld times", (long)g_mouse_held_n);
+        log(b);
+    }
+    if (on) g_mouse_held_n = 0;
     g_mouse_hold = on && ok;
     return ok;
 }
