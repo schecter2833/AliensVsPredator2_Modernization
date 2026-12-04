@@ -6529,6 +6529,16 @@ static void render_world(const uint8_t *sd)
     g_hor_factor = 1.0f;
     g_vm_scale = 1.0f;
     g_fov_k = 1.0f;
+    if (rc && g_dev_on) {   /* dev panel diagnostics: does the view still turn while the mouse is held? */
+        static float lr[4]; static DWORD lt; static int nturn;
+        DWORD now = GetTickCount();
+        if (fabsf(rot[0] - lr[0]) + fabsf(rot[1] - lr[1]) + fabsf(rot[2] - lr[2]) + fabsf(rot[3] - lr[3]) > 0.002f) {
+            nturn++;
+            if (now - lt > 500) { rlog("dev panel: the view turned (%d changes) rot x1000 %d,%d,%d,%d", nturn, (int)(rot[0] * 1000), (int)(rot[1] * 1000),
+                                       (int)(rot[2] * 1000), (int)(rot[3] * 1000)); lt = now; }
+            memcpy(lr, rot, sizeof lr);
+        }
+    }
     if (rc) {   /* view tuning: the level's FOV scaled (the dev panel, avp2m_fov) */
         view_init();
         g_cur_yfov_game = yfov;

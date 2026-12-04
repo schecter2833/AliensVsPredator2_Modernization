@@ -23,7 +23,7 @@ typedef HRESULT (WINAPI *DICreateA_t)(HINSTANCE, DWORD, IDirectInputA **, IUnkno
 #define MAX_TABLES 4
 static struct { void **vt; GetDeviceState_t gds; GetDeviceData_t gdd; GetCaps_t caps; } g_tab[MAX_TABLES];
 static int g_ntab;
-static volatile LONG g_block, g_held, g_calls;
+static volatile LONG g_block, g_held, g_calls, g_events;
 static struct { void *dev; int mouse; } g_devs[16];
 static int g_ndev;
 
@@ -67,11 +67,13 @@ static HRESULT WINAPI hook_gdd(void *self, DWORD cb, DIDEVICEOBJECTDATA *od, DWO
     InterlockedIncrement(&g_calls);
     if (g_block && SUCCEEDED(r) && n && is_mouse(self, t)) {
         InterlockedIncrement(&g_held);
+        if (!(fl & DIGDD_PEEK)) InterlockedExchangeAdd(&g_events, (LONG)*n);
         DWORD left = (fl & DIGDD_PEEK) ? 0 : *n;
         /* drain what is queued, so nothing is replayed when the block ends */
         while (left && od && !(fl & DIGDD_PEEK)) {
             DWORD m = *n;
             if (FAILED(g_tab[t].gdd(self, cb, od, &m, 0)) || !m) break;
+            InterlockedExchangeAdd(&g_events, (LONG)m);
             left = m;
         }
         *n = 0;
@@ -146,10 +148,10 @@ int avp2m_dinput_block(int on, void (*log)(const char *))
     int ok = install(log);
     if (!on && g_block && log) {
         char b[120];
-        wsprintfA(b, "dev panel: %ld DirectInput reads, %ld mouse reads held", (long)g_calls, (long)g_held);
+        wsprintfA(b, "dev panel: %ld DirectInput reads, %ld mouse reads held, %ld mouse events swallowed", (long)g_calls, (long)g_held, (long)g_events);
         log(b);
     }
-    if (on) { g_calls = 0; g_held = 0; }
+    if (on) { g_calls = 0; g_held = 0; g_events = 0; }
     InterlockedExchange(&g_block, on && ok);
     return ok;
 }
