@@ -36,6 +36,7 @@
 ### Humans less shiny
 
 - Humans get a low-key film grade (`avp2m_humangrade`, 100): colours a little greyer and cooler, highlights eased, a touch darker, after the marines in the films.
+- Humans and predators get 30% of the model smoothing (`avp2m_smoothhuman`, `avp2m_smoothpred`); the full curve made them look puffy. Aliens keep all of it.
 - Displacement (the height-map surface detail) now applies to aliens only; on predators and humans it looked lumpy rather than detailed. Their smoothing stays.
 - Marines and other humans no longer have a sheen or a bright rim: cloth and skin are as matte as the level's surfaces, with a softer relief so fabric doesn't crinkle like plastic. Only bare metal (grey, fairly bright parts) keeps a small highlight from a real light.
 

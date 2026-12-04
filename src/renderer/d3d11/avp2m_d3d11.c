@@ -511,6 +511,7 @@ static ID3D11DomainShader *g_ds_pn;
 static ID3D11Buffer       *g_cbpn;               /* b4: pnp, pcam */
 static ID3D11Buffer       *g_mdl_nvb;            /* model normals (welded by position), 12 bytes a vertex */
 static D3D_FEATURE_LEVEL   g_fl;
+static int g_smooth_human = 30, g_smooth_pred = 30;   /* avp2m_smoothhuman, avp2m_smoothpred: their share of it, percent */
 static int g_smooth = 100;                       /* cvar avp2m_smooth: model smoothing strength in percent, 0 off */
 static int g_smooth_off;                         /* toggled with avp2m_smoothkey (default Home) */
 static int g_displace = 100;                     /* cvar avp2m_displace: displacement on smoothed models, percent */
@@ -649,7 +650,7 @@ static const char k_hlsl_pn[] =
     "cbuffer C : register(b0) { float4x4 vp; float4 lmscale; };\n"
     "cbuffer W : register(b1) { float4 w0, w1, w2, wt, wf; };\n"
     "cbuffer PN : register(b4) { float4 pnp; float4 pcam; };\n"   /* x strength, y max factor, z density, w displacement; pcam camera */
-    "cbuffer ML : register(b3) { float4 mld; float4 msp; float4 mcam; float4 mcr; float4 mcu; };\n"
+    "cbuffer ML : register(b3) { float4 mld; float4 msp; float4 mcam; float4 mcr; float4 mcu; float4 mex; };\n"
     "Texture2D t : register(t0); Texture2D ht : register(t1); SamplerState s : register(s0);\n"
     /* displacement (avp2m_displace): height guessed from the skin itself, its brightness against the area around
        it (a fine mip against a coarser one), so no height maps are needed; bright stands out, dark sinks */
@@ -679,7 +680,7 @@ static const char k_hlsl_pn[] =
     /* small detail (teeth, claws, spikes) stays as modelled: bending it pushes it through what lies close behind
        (the gums), which flickers as the model moves; only edges that are large for their distance bend */
     "float3 ecp(float3 pi, float3 pj, float3 ni, float3 nj) { float sz = length(pj - pi) / max(length((pi + pj) * 0.5 - pcam.xyz), 1);\n"
-    "  float k = pnp.x * smoothstep(0.25, 0.8, dot(ni, nj)) * smoothstep(0.006, 0.02, sz);\n"
+    "  float k = pnp.x * mex.x * smoothstep(0.25, 0.8, dot(ni, nj)) * smoothstep(0.006, 0.02, sz);\n"
     "  return (2 * pi + pj - k * dot(pj - pi, ni) * ni) / 3; }\n"
     "float efac(float3 a, float3 b) { float3 m = (a + b) * 0.5; float d = max(length(m - pcam.xyz), 1);\n"
     "  return clamp(length(b - a) / d * pnp.z, 1, pnp.y); }\n"
@@ -719,7 +720,7 @@ static const char k_hlsl_pn[] =
 static const char k_hlsl3d[] =
     "cbuffer C : register(b0) { float4x4 vp; float4 lmscale; };\n"
     "Texture2D t : register(t0); Texture2D lm : register(t1); Texture2D nm : register(t2);\n"
-    "cbuffer ML : register(b3) { float4 mld; float4 msp; float4 mcam; float4 mcr; float4 mcu; };\n"
+    "cbuffer ML : register(b3) { float4 mld; float4 msp; float4 mcam; float4 mcr; float4 mcu; float4 mex; };\n"
     "SamplerState s : register(s0); SamplerState sl : register(s1);\n"
     "struct VI { float3 p : POSITION; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; };\n"
     "struct VO { float4 p : SV_Position; float2 uv : TEXCOORD0; float2 luv : TEXCOORD1; float4 c : COLOR; float3 wp : TEXCOORD2; };\n"
@@ -1137,7 +1138,7 @@ static int create_objects(void)
     ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cb_bl);
     bd.ByteWidth = 32;
     ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cb_hdr);
-    bd.ByteWidth = 80;   /* mld, msp, mcam, camera right, camera up */
+    bd.ByteWidth = 96;   /* mld, msp, mcam, camera right, camera up, extra (x: smoothing of this skin) */
     ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cbml);
     memset(&bd, 0, sizeof bd);
     bd.ByteWidth = sizeof(WVertex) * 6 * MAX_SPRITES;
@@ -4147,6 +4148,9 @@ static void set_model_light(const float *ld, const RTexture *tex)
         o[19] = tex && tex->gmode == 4 ? (float)g_human_grade / 100.0f : 0;   /* mcu.w: the humans' film grade */
         if (tex && tex->gmode != 4) { float eg = emis_gain((RTexture *)tex); if (eg != 1.0f) o[19] = -eg; }   /* or, below 0, a light source's gain */
         o[15] = tex && tex->hsrv ? 1.0f : 0.0f;   /* mcr.w: the skin has a height map (displacement) */
+        /* mex.x: smoothing of this skin; humans and predators are bent less (the full curve made them look puffy) */
+        o[20] = !tex ? 1.0f : tex->gmode > 3.5f ? g_smooth_human / 100.0f : tex->gmode > 1.5f && tex->gmode < 2.5f ? g_smooth_pred / 100.0f : 1.0f;
+        o[21] = o[22] = o[23] = 0;
         ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cbml, 0);
     }
     ID3D11DeviceContext_PSSetConstantBuffers(g_ctx, 3, 1, &g_cbml);
@@ -4635,6 +4639,7 @@ static void set_pn(int on)
         ID3D11DeviceContext_HSSetShader(g_ctx, cvar_int("avp2m_smoothwind", 0) && g_hs_pn_ccw ? g_hs_pn_ccw : g_hs_pn, NULL, 0);
         ID3D11DeviceContext_DSSetShader(g_ctx, g_ds_pn, NULL, 0);
         ID3D11DeviceContext_HSSetConstantBuffers(g_ctx, 4, 1, &g_cbpn);
+        ID3D11DeviceContext_HSSetConstantBuffers(g_ctx, 3, 1, &g_cbml);
         ID3D11DeviceContext_DSSetConstantBuffers(g_ctx, 0, 1, &g_cb3d);
         ID3D11DeviceContext_DSSetConstantBuffers(g_ctx, 4, 1, &g_cbpn);
         ID3D11DeviceContext_DSSetConstantBuffers(g_ctx, 3, 1, &g_cbml);
@@ -6593,6 +6598,8 @@ static void render_world(const uint8_t *sd)
             g_normals = cvar_int("avp2m_normals", 100);
             g_gloss = cvar_int("avp2m_gloss", 100);
             g_smooth = cvar_int("avp2m_smooth", 100);
+            g_smooth_human = cvar_int("avp2m_smoothhuman", 30); if (g_smooth_human < 0) g_smooth_human = 0; if (g_smooth_human > 200) g_smooth_human = 200;
+            g_smooth_pred = cvar_int("avp2m_smoothpred", 30); if (g_smooth_pred < 0) g_smooth_pred = 0; if (g_smooth_pred > 200) g_smooth_pred = 200;
             g_displace = cvar_int("avp2m_displace", 100);
             if (g_displace < 0) g_displace = 0;
             if (g_displace > 400) g_displace = 400;
