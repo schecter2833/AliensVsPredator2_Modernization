@@ -564,18 +564,27 @@ static int cvar_int(const char *name, int def)
    edge), moves out by the extra width on its side (a 3440x1440 screen's edge is at u 1.79, so 0.79), fading to
    no move over the middle tenth or so, so the two hands go to their own sides and nothing in the middle moves.
    Sizes and heights stay as in 4:3. cx, cz: camera space right and forward. */
-static float vm_anchor_dx(float cx, float cz)
+/* the move as a shear: camera-space x gains s x forward distance, which moves everything by the same amount across
+   the screen whatever its depth (a straight move in space would move near parts more than far ones). u: where the
+   piece is across the screen, in 4:3 half widths; each mesh piece moves as a whole, by where its middle is, so an
+   arm reaching in from the bottom middle moves with its hand instead of stretching. */
+static float vm_anchor_shear(float u)
 {
-    float h43, A, u, t;
-    if (g_view.vmanchor <= 0 || cz <= 0.01f || g_level_aspect <= 1.34f) return 0;
+    float h43, A, t;
+    if (g_view.vmanchor <= 0 || g_level_aspect <= 1.34f) return 0;
     h43 = tanf(g_cur_yfov * 0.5f) * (4.0f / 3.0f);
     A = g_level_aspect / (4.0f / 3.0f);
-    u = cx / (cz * h43);
     t = u / 0.12f;
     if (t > 1) t = 1;
     if (t < -1) t = -1;
     t = 1.5f * t - 0.5f * t * t * t;
-    return t * (A - 1.0f) * g_view.vmanchor / 100.0f * cz * h43;
+    return t * (A - 1.0f) * g_view.vmanchor / 100.0f * h43;
+}
+static float vm_anchor_dx(float cx, float cz)
+{
+    float h43 = tanf(g_cur_yfov * 0.5f) * (4.0f / 3.0f);
+    if (cz <= 0.5f) return 0;
+    return vm_anchor_shear(cx / (cz * h43)) * cz;
 }
 
 static void view_init(void)
@@ -2199,6 +2208,7 @@ typedef void (__cdecl *PFN_FreeTexture)(void *shared);
 
 static const char *tex_filename(const RTexture *t);
 static float emis_gain(RTexture *rt);
+static int emis_class(RTexture *rt);
 
 /* A PNG under mods\textures\ with the texture's archive path replaces its picture (texmods.c). The game's
    texture keeps deciding sizes, alpha settings and flags; only the image the GPU samples changes.
@@ -5031,7 +5041,6 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                         sf = 1.0f + g_view.vmstretch / 100.0f * t * t;
                         cx *= sf; cy *= sf;
                     }
-                    cx += vm_anchor_dx(cx, cz);   /* against the screen's sides, as against the 4:3 picture's */
                     for (k = 0; k < 3; k++) wp[k] = campos[k] + cx * cr[k] + cy * cu[k] + cz * cf[k];
                 }
                 memcpy(skinned + vi * 3, wp, sizeof wp);
@@ -5080,6 +5089,25 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                 }
             }
             prof_end(PF_VERTS);
+            if ((vm_stretch || (g_level_frame && tex && emis_class(tex) == 2)) && g_view.vmanchor > 0 && nverts <= 4096) {
+                /* view models against the screen's sides (vm_anchor_shear), the piece as a whole; also the muzzle
+                   flash models the game puts in the world at the first-person weapon */
+                float h43 = tanf(g_cur_yfov * 0.5f) * (4.0f / 3.0f), su = 0, sz = 0, sh;
+                uint32_t q2, nu = 0;
+                for (q2 = 0; q2 < nverts; q2++) {
+                    const float *wq = skinned + q2 * 3;
+                    float c[3] = { wq[0] - campos[0], wq[1] - campos[1], wq[2] - campos[2] };
+                    float cz = c[0] * cf[0] + c[1] * cf[1] + c[2] * cf[2];
+                    if (cz > 0.5f) { su += (c[0] * cr[0] + c[1] * cr[1] + c[2] * cr[2]) / (cz * h43); sz += cz; nu++; }
+                }
+                sh = nu && (vm_stretch || sz / nu < 150.0f) ? vm_anchor_shear(su / nu) : 0;
+                if (sh != 0) for (q2 = 0; q2 < nverts; q2++) {
+                    float *wq = skinned + q2 * 3;
+                    float c[3] = { wq[0] - campos[0], wq[1] - campos[1], wq[2] - campos[2] };
+                    float dx = sh * (c[0] * cf[0] + c[1] * cf[1] + c[2] * cf[2]);
+                    for (k = 0; k < 3; k++) wq[k] += dx * cr[k];
+                }
+            }
             if (pdiag) {
                 float mn[3] = { 1e9f, 1e9f, 1e9f }, mx[3] = { -1e9f, -1e9f, -1e9f };
                 uint32_t q2, nzero = 0, nbad = 0;
@@ -5573,9 +5601,9 @@ static void *g_cv_vtbl[5] = { (void *)cv_draw, (void *)cv_setstate, (void *)cv_g
 static CanvasIface g_cv_iface = { g_cv_vtbl };
 
 /* The file a texture came from (SharedTexture +0x24 FileIdentifier, +0x1C its upper-case file name), or NULL. */
-static float emis_gain(RTexture *rt)
+static int emis_class(RTexture *rt)
 {
-    if (!rt || !g_scene_hdr) return 1.0f;
+    if (!rt) return 1;
     if (!rt->emis) {
         const char *nm = tex_filename(rt);
         char up[300];
@@ -5591,6 +5619,12 @@ static float emis_gain(RTexture *rt)
             if (rt->emis > 1) rlog("glow: %s is a %s", nm, rt->emis == 2 ? "muzzle flash" : "lamp flare or beam");
         }
     }
+    return rt->emis;
+}
+static float emis_gain(RTexture *rt)
+{
+    if (!rt || !g_scene_hdr) return 1.0f;
+    emis_class(rt);
     return rt->emis == 2 ? g_glow_muzzle / 100.0f : rt->emis == 3 ? g_glow_lights / 100.0f : 1.0f;
 }
 
@@ -5708,6 +5742,14 @@ static void draw_sprites(const float *campos, const float *cr, const float *cu, 
             if (g_level_frame) X += vm_anchor_dx(X, Z);
             for (k = 0; k < 3; k++) p[k] = campos[k] + X * cr[k] + Y * cu[k] + Z * cf[k];
             hx *= g_vm_scale * vs; hy *= g_vm_scale * vs;
+        } else if (g_level_frame && g_view.vmanchor > 0 && emis_class(tex) == 2) {
+            /* a muzzle flash the game puts in the world at the first-person weapon's muzzle: with the weapon */
+            float c[3] = { p[0] - campos[0], p[1] - campos[1], p[2] - campos[2] };
+            float cz = c[0] * cf[0] + c[1] * cf[1] + c[2] * cf[2];
+            if (cz > 0.5f && cz < 150.0f) {
+                float dx = vm_anchor_dx(c[0] * cr[0] + c[1] * cr[1] + c[2] * cr[2], cz);
+                for (k = 0; k < 3; k++) p[k] += dx * cr[k];
+            }
         }
         col = (uint32_t)o[0x94] | ((uint32_t)o[0x95] << 8) | ((uint32_t)o[0x96] << 16) | ((uint32_t)o[0x97] << 24);
         if (g_spr_light && !(fl & 0x200) && g_cur_ctx && g_cur_sd && RD32(g_cur_sd, 0) == 1) {
