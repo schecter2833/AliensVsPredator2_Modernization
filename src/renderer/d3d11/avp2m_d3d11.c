@@ -324,11 +324,14 @@ static int g_burst_dump;          /* set when a burst starts: the next frame log
 static int g_vm_pct;
 /* view tuning (the dev panel, avp2m_view.cfg): level FOV percent, view-model FOV (as avp2m_vmfov, may go below
    0 for smaller) and the view models' offset in camera space (right, up, forward, in world units) */
-static struct { int fov, vmfov; float vmx, vmy, vmz; int vmsize, vmstretch; float vmdepth; int vmanchor; } g_view = { 100, 0, 0, 0, 0, 100, 0, 15, 100 };
+static struct { int fov, vmfov; float vmx, vmy, vmz; int vmsize, vmstretch; float vmdepth; int vmanchor; } g_view = { 100, 0, 0, 0, 0, 100, 0, 15, 25 };
 static int g_view_init, g_dev_on;
 static float g_fov_k = 1.0f;          /* the level scene's FOV scale this frame (tan of half angle) */
 static float g_cur_yfov_game, g_level_aspect;   /* the game's own vertical FOV of the last level scene; its viewport's shape */
-static float g_cur_yfov;              /* (defined with the scene state below) */
+static float g_cur_yfov, g_cur_xfov;  /* (defined with the scene state below) */
+typedef struct { float pos[3], rot[4], xfov, yfov, nearz, farz; int hdr_on; } g_cam_t;
+static g_cam_t g_cam;   /* the last camera write_camera made */
+static void write_camera_near(float nearz);
 static void view_init(void);
 static void view_save(void);
 static void dev_toggle(void);
@@ -558,7 +561,8 @@ static int cvar_int(const char *name, int def)
     return (s && *s) ? atoi(s) : def;
 }
 
-/* View models anchored to the screen's edges (avp2m_vmanchor, percent, 100): the first-person weapon and hands sit
+/* View models moved out towards the screen's edges (avp2m_vmanchor, percent, 25: a little right of the middle, as
+   modern games place them on wide screens; 100 puts them against the edges): the first-person weapon and hands sit
    against the sides of a wide screen as they did against the sides of the 4:3 picture they were made for. Each
    point's place across the screen, in units of the 4:3 picture's half width (u, 0 in the middle, 1 at the 4:3
    edge), moves out by the extra width on its side (a 3440x1440 screen's edge is at u 1.79, so 0.79), fading to
@@ -574,10 +578,12 @@ static float vm_anchor_shear(float u)
     if (g_view.vmanchor <= 0 || g_level_aspect <= 1.34f) return 0;
     h43 = tanf(g_cur_yfov * 0.5f) * (4.0f / 3.0f);
     A = g_level_aspect / (4.0f / 3.0f);
-    t = u / 0.12f;
-    if (t > 1) t = 1;
-    if (t < -1) t = -1;
-    t = 1.5f * t - 0.5f * t * t * t;
+    if (u >= 0) {   /* the right side (the weapon): against the screen's edge */
+        t = u / 0.12f;
+        if (t > 1) t = 1;
+        t = 1.5f * t - 0.5f * t * t * t;
+    } else           /* the left side (a free hand): out in proportion, as far across the wide screen as across 4:3 */
+        t = u < -1 ? -1 : u;
     return t * (A - 1.0f) * g_view.vmanchor / 100.0f * h43;
 }
 static float vm_anchor_dx(float cx, float cz)
@@ -600,7 +606,7 @@ static void view_init(void)
     g_view.vmsize = cvar_int("avp2m_vmsize", 100);
     g_view.vmstretch = cvar_int("avp2m_vmstretch", 0);
     g_view.vmdepth = cvar_int("avp2m_vmdepth", 1500) / 100.0f;
-    g_view.vmanchor = cvar_int("avp2m_vmanchor", 100);
+    g_view.vmanchor = cvar_int("avp2m_vmanchor", 25);
     f = fopen("avp2m_view.cfg", "r");
     if (f) {
         char key[32];
@@ -4131,7 +4137,7 @@ static uint32_t g_nvis_objs, g_nvis_seen;
  *   triangle +0x00 u16 indices[3], +0x08 uv[3] (float pairs) */
 typedef const float *(__fastcall *PFN_NodeXforms)(void *self, void *edx);
 /* blend: 0 solid, 1 alpha (object alpha < 255), 2 additive (flags2 0x04) */
-typedef struct MdlDraw { RTexture *tex; RTexture *env; UINT first, count; int blend; int cull; int pn; float ld[5]; } MdlDraw;
+typedef struct MdlDraw { RTexture *tex; RTexture *env; UINT first, count; int blend; int cull; int pn; int rc; float ld[5]; } MdlDraw;
 static float g_ml_cam[4];   /* camera position for the sheen, set with each scene */
 static float g_ml_cr[4], g_ml_cu[4];   /* camera right and up, for the models' packed normals */
 static int g_gloss = 100;   /* cvar avp2m_gloss: wet sheen strength in percent, 0 off */
@@ -4195,6 +4201,17 @@ static void object_matrix(const uint8_t *o, const float *campos, const float *cr
     }
     if (RD32(o, OBJ_FLAGS) & 0x40) {   /* "really close": camera space */
         float w[12];
+        if (o[OBJ_TYPE] == 1 && cvar_int("avp2m_vmlog", 0)) {   /* diagnostics: the view model's camera-space placement */
+            static DWORD vl;
+            DWORD nv = GetTickCount();
+            if (nv - vl > 1000) {
+                vl = nv;
+                rlog("view model %p: pos x100 %d,%d,%d scale x1000 %d,%d,%d rows x1000 [%d %d %d] [%d %d %d] [%d %d %d] fov %d,%d mrad",
+                     (const void *)o, (int)(pos[0] * 100), (int)(pos[1] * 100), (int)(pos[2] * 100), (int)(sc[0] * 1000), (int)(sc[1] * 1000),
+                     (int)(sc[2] * 1000), (int)(m[0] * 1000), (int)(m[1] * 1000), (int)(m[2] * 1000), (int)(m[4] * 1000), (int)(m[5] * 1000),
+                     (int)(m[6] * 1000), (int)(m[8] * 1000), (int)(m[9] * 1000), (int)(m[10] * 1000), (int)(g_cur_xfov * 1000), (int)(g_cur_yfov * 1000));
+            }
+        }
         if (o[OBJ_TYPE] == 1 && fabsf(g_vm_scale - 1.0f) > 0.0001f) {
             /* first-person view models (weapon, hands): shown with a narrower field of view than the Hor+
                level view, so they reach further towards the sides of a wide screen (avp2m_vmfov). Scaling
@@ -5279,6 +5296,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             }
             list[nd].ld[4] = penv ? 0.0f : 1.0f;
             list[nd].pn = !penv && tex && tex->gmode > 0 && nb != NULL;   /* characters (skins with a sheen type) */
+            list[nd].rc = (RD32(o, OBJ_FLAGS) & 0x40) != 0;   /* "really close": the first-person weapon and hands */
             g_pf_pn += list[nd].pn ? 1 : 0;
             list[nd].tex = tex;
             list[nd].env = penv;
@@ -5363,9 +5381,29 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
         ID3D11DeviceContext_RSSetState(g_ctx, g_rast);
     }
-    int envon = 0, rcull = 0, pnon = 0;
+    int envon = 0, rcull = 0, pnon = 0, pass, nrc = 0;
+    D3D11_VIEWPORT vp0;
+    UINT nvp = 1;
+    ID3D11DeviceContext_RSGetViewports(g_ctx, &nvp, &vp0);
+    for (pass = 0; pass < 2; pass++) {
+    if (pass) {
+        /* the first-person weapon and hands (FLAG_REALLYCLOSE), as stock draws them: with a near plane of 0.01
+           (ReallyCloseNearZ) instead of the level's, so the parts right in front of the eye (the back of the
+           pulse rifle) are not cut away, and in front of everything in the level (a depth range of their own) */
+        D3D11_VIEWPORT v1 = vp0;
+        if (!nrc || !nvp) break;
+        ntrans = 0; envon = 0; rcull = 0; pnon = 0;
+        v1.MinDepth = 0.0f; v1.MaxDepth = 0.002f;
+        ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &v1);
+        write_camera_near(0.01f);
+        ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_ms ? g_ps_ms : g_ps3d, NULL, 0);
+        ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_mdl_nodepth ? g_ds_off : g_ds_on, 0);
+        ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
+        ID3D11DeviceContext_RSSetState(g_ctx, g_rast);
+    }
     for (i = 0; i < nd; i++) {
         ID3D11ShaderResourceView *srv[3];
+        if (list[i].rc != pass) { if (!pass) nrc++; continue; }
         if (list[i].blend) { ntrans++; continue; }
         srv[0] = list[i].tex ? list[i].tex->srv : g_white_srv;
         srv[1] = list[i].env ? list[i].env->srv : g_white_srv;
@@ -5400,7 +5438,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_ds_test, 0);
         for (i = 0; i < nd; i++) {
             ID3D11ShaderResourceView *srv[3];
-            if (!list[i].blend) continue;
+            if (!list[i].blend || list[i].rc != pass) continue;
             if (list[i].blend != cur) {
                 cur = list[i].blend;
                 ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[cur == 2 ? OPT2D_ADD : OPT2D_ALPHA], bf, 0xFFFFFFFFu);
@@ -5417,6 +5455,11 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         ID3D11DeviceContext_PSSetShader(g_ctx, g_ps3d, NULL, 0);
         if (tlog < 5) { rlog("models: %lu translucent or additive pieces", (unsigned long)ntrans); tlog++; }
         set_model_light(NULL, NULL);
+    }
+    }
+    if (nrc && nvp) {
+        ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &vp0);
+        write_camera_near(g_cam.nearz);
     }
     prof_end(PF_DRAWS);
 }
@@ -6179,6 +6222,8 @@ static void write_camera(const float *pos, const float *rot, float xfov, float y
 {
     D3D11_MAPPED_SUBRESOURCE map;
     float m[16], sx, sy, a, bq;
+    memcpy(g_cam.pos, pos, 12); memcpy(g_cam.rot, rot, 16);
+    g_cam.xfov = xfov; g_cam.yfov = yfov; g_cam.nearz = nearz; g_cam.farz = farz; g_cam.hdr_on = hdr_on;
     quat_basis(rot, r, u, f);
     sx = 1.0f / (float)tan(xfov * 0.5);
     sy = 1.0f / (float)tan(yfov * 0.5);
@@ -6202,6 +6247,16 @@ static void write_camera(const float *pos, const float *rot, float xfov, float y
         o[16] = g_lmscale * g_lm_sat; o[17] = (float)g_lmdebug; o[18] = hdr_on ? 1.0f : 0.0f; o[19] = g_normals_off ? 0.0f : (float)g_normals / 100.0f;
         ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cb3d, 0);
     }
+}
+
+/* the last camera again with another near plane (the really-close objects: stock ReallyCloseNearZ, 0.01) */
+static void write_camera_near(float nearz)
+{
+    float pos[3], rot[4], r[3], u[3], f[3];
+    float n0 = g_cam.nearz;
+    memcpy(pos, g_cam.pos, 12); memcpy(rot, g_cam.rot, 16);
+    write_camera(pos, rot, g_cam.xfov, g_cam.yfov, nearz, g_cam.farz, g_cam.hdr_on, r, u, f);
+    g_cam.nearz = n0;   /* the scene's own near plane stays what the next write_camera_near(g_cam.nearz) puts back */
 }
 
 /* Sky (draw mode 1): SceneDesc +0x84/+0x90 sky box min/max, +0x9C/+0xA8 sky
@@ -8509,7 +8564,7 @@ static void dev_render(void)
         dev_text(tx1 - P(260), top, P(260), P(24), val, RGB(240, 200, 150), g_dev_font, DT_RIGHT);
         dev_fill(tx0, ty, tx1, ty + P(6), RGB(60, 62, 68));
         {   /* the default's mark */
-            float d0 = k == 0 || k == 2 || k == 8 ? 100.0f : k == 7 ? 15.0f : 0.0f;
+            float d0 = k == 0 || k == 2 ? 100.0f : k == 8 ? 25.0f : k == 7 ? 15.0f : 0.0f;
             int dx = tx0 + (int)((tx1 - tx0) * (d0 - k_dev_min[k]) / (k_dev_max[k] - k_dev_min[k]));
             dev_fill(dx - P(1), ty - P(4), dx + P(1), ty + P(10), RGB(110, 112, 120));
         }
@@ -8562,7 +8617,7 @@ static void dev_mouse(UINT m, int x, int y, int wheel)
     if (m == WM_LBUTTONDOWN) {
         if (hov == 100) {
             g_view.fov = 100; g_view.vmfov = 0; g_view.vmsize = 100; g_view.vmx = g_view.vmy = g_view.vmz = 0;
-            g_view.vmstretch = 0; g_view.vmdepth = 15; g_view.vmanchor = 100;
+            g_view.vmstretch = 0; g_view.vmdepth = 15; g_view.vmanchor = 25;
             g_vm_pct = 0; g_dev_dirty = 1;
             return;
         }

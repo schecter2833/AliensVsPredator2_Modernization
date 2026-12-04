@@ -27,7 +27,8 @@
 
 ### First-person weapon on wide screens
 
-- The weapon and hands now sit against the sides of a wide screen the way they sat against the sides of the 4:3 picture they were made for: the pulse rifle reaches the right edge (its cut-off back stays off screen), the knife hand the left. Same size and height as at 4:3; nothing in the middle of the screen moves. `avp2m_vmanchor` (percent, 100; 0 puts them back in the middle).
+- The first-person weapon sits a little right of the middle of a wide screen, as modern games place it, instead of where the 4:3 picture left it; a free left hand moves out in proportion. `avp2m_vmanchor` (percent, 25; 100 puts the weapon against the screen's edge, 0 leaves it as at 4:3).
+- The weapon and hands are drawn as the original renderer drew them: with a near plane of 0.01 instead of the level's, so the part right in front of the eye (the back of the pulse rifle) is no longer cut away, and always in front of the level (the left hand no longer disappears into walls).
 
 ### View tuning panel
 
