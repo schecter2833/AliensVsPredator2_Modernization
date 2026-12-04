@@ -324,7 +324,7 @@ static int g_burst_dump;          /* set when a burst starts: the next frame log
 static int g_vm_pct;
 /* view tuning (the dev panel, avp2m_view.cfg): level FOV percent, view-model FOV (as avp2m_vmfov, may go below
    0 for smaller) and the view models' offset in camera space (right, up, forward, in world units) */
-static struct { int fov, vmfov; float vmx, vmy, vmz; int vmsize, vmstretch; float vmdepth; int vmanchor; } g_view = { 100, 0, 0, 0, 0, 100, 0, 15, 25 };
+static struct { int fov, vmfov; float vmx, vmy, vmz; int vmsize, vmstretch; float vmdepth; int vmanchor; } g_view = { 100, 0, -0.3f, 0, 0, 100, 0, 15, 25 };
 static int g_view_init, g_dev_on;
 static float g_fov_k = 1.0f;          /* the level scene's FOV scale this frame (tan of half angle) */
 static float g_cur_yfov_game, g_level_aspect;   /* the game's own vertical FOV of the last level scene; its viewport's shape */
@@ -600,7 +600,7 @@ static void view_init(void)
     g_view_init = 1;
     g_view.fov = cvar_int("avp2m_fov", 100);
     g_view.vmfov = cvar_int("avp2m_vmfov", 0);
-    g_view.vmx = cvar_int("avp2m_vmx", 0) / 100.0f;
+    g_view.vmx = cvar_int("avp2m_vmx", -30) / 100.0f;   /* tuned on 21:9 */
     g_view.vmy = cvar_int("avp2m_vmy", 0) / 100.0f;
     g_view.vmz = cvar_int("avp2m_vmz", 0) / 100.0f;
     g_view.vmsize = cvar_int("avp2m_vmsize", 100);
@@ -8617,7 +8617,7 @@ static void dev_mouse(UINT m, int x, int y, int wheel)
     if (hov != g_dev_hover) { g_dev_hover = hov; g_dev_dirty = 1; }
     if (m == WM_LBUTTONDOWN) {
         if (hov == 100) {
-            g_view.fov = 100; g_view.vmfov = 0; g_view.vmsize = 100; g_view.vmx = g_view.vmy = g_view.vmz = 0;
+            g_view.fov = 100; g_view.vmfov = 0; g_view.vmsize = 100; g_view.vmx = -0.3f; g_view.vmy = g_view.vmz = 0;
             g_view.vmstretch = 0; g_view.vmdepth = 15; g_view.vmanchor = 25;
             g_vm_pct = 0; g_dev_dirty = 1;
             return;
