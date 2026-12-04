@@ -8692,21 +8692,21 @@ static void present_frame(void)
         } else vheld = 0;
         if (g_dev_on && g_hwnd && GetForegroundWindow() != g_hwnd) dev_toggle();   /* alt-tabbed away: give the mouse back */
     }
-    {   /* avp2m_normalskey (virtual-key code, default 35: End; 0 disables) turns the
+    {   /* avp2m_normalskey (virtual-key code, default 219: [ ; 0 disables) turns the
            normal maps off and on, to compare */
         static int nkey = -1, nheld;
         static DWORD lastn;
         DWORD now = GetTickCount();
-        if (nkey < 0 || now - lastn > 2000) { nkey = cvar_int("avp2m_normalskey", 35); lastn = now; }
+        if (nkey < 0 || now - lastn > 2000) { nkey = cvar_int("avp2m_normalskey", 219); lastn = now; }
         if (nkey > 0 && nkey < 256 && g_hwnd && GetForegroundWindow() == g_hwnd && (GetAsyncKeyState(nkey) & 0x8000)) {
             if (!nheld) { nheld = 1; g_normals_off = !g_normals_off; rlog("normal maps %s (avp2m_normalskey)", g_normals_off ? "off" : "on"); }
         } else nheld = 0;
     }
-    {   /* avp2m_displacekey (virtual-key code, default 33: Page Up; 0 disables) turns displacement off and on */
+    {   /* avp2m_displacekey (virtual-key code, default 220: \\ ; 0 disables) turns displacement off and on */
         static int dkey = -1, dheld;
         static DWORD lastd;
         DWORD now = GetTickCount();
-        if (dkey < 0 || now - lastd > 2000) { dkey = cvar_int("avp2m_displacekey", 33); lastd = now; }
+        if (dkey < 0 || now - lastd > 2000) { dkey = cvar_int("avp2m_displacekey", 220); lastd = now; }
         if (dkey > 0 && dkey < 256 && g_hwnd && GetForegroundWindow() == g_hwnd && (GetAsyncKeyState(dkey) & 0x8000)) {
             if (!dheld) { dheld = 1; g_displace_off = !g_displace_off; rlog("displacement %s (avp2m_displacekey)", g_displace_off ? "off" : "on"); }
         } else dheld = 0;

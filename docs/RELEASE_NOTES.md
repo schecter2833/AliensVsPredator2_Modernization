@@ -76,7 +76,7 @@ smoother and more detailed characters, sharp menus, and a Graphics menu crash fi
   - Predators get metal armour with sharp highlights over a softer skin.
 - `avp2m_normals` sets the strength (percent, 100 by default).
 - `avp2m_gloss` sets the sheen (percent, 100 by default).
-- **End** turns normal maps off and on, to compare.
+- **[** turns normal maps off and on, to compare (was End; `avp2m_normalskey`).
 - A mod can bring its own normal map as `<name>_n.dds` or `_n.png`.
 
 ### Being tested: model smoothing
@@ -93,7 +93,7 @@ smoother and more detailed characters, sharp menus, and a Graphics menu crash fi
 - On smoothed characters, the surface is pushed in and out by a height map made from the upscaled skin: an alien's ridges and tubes, a predator mask's brow and dome stand out, outlines included.
 - `PACK_TEXTURES.bat` makes the height maps (`<skin>_h.dds`) for character skins. If you upscaled before this release, run `MAKE_HEIGHT_MAPS.bat` once (a few minutes per game).
 - Strongest on aliens, gentle on predators and marines. Texture seams stay closed.
-- `avp2m_displace` sets the strength (percent, 100 by default, up to 400). **Page Up** turns it off and on.
+- `avp2m_displace` sets the strength (percent, 100 by default, up to 400). **\\** turns it off and on (was Page Up; `avp2m_displacekey`).
 
 ### Sharper menus
 
