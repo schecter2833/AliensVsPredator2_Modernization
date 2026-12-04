@@ -154,5 +154,6 @@ Open an issue on the project's GitHub page. Include:
 - `avp2m_d3d11.log`;
 - a screenshot if you can.
 
+| `avp2m_vmanchor` | Wide screens: the first-person weapon and hands sit against the screen's sides as at 4:3 (percent, 100; 0 leaves them in the middle) |
 | `avp2m_devkey` | Opens the view tuning panel (virtual-key code, 46: Delete; 0 off): frees the mouse, with sliders for the level FOV and the view models' FOV, size and position. Values are saved to `avp2m_view.cfg` in the game folder when it closes and used from then on; delete the file to go back to `avp2m_fov`, `avp2m_vmfov`, `avp2m_vmsize`, `avp2m_vmstretch`, `avp2m_vmdepth`, `avp2m_vmx`/`vmy`/`vmz` |
 | `avp2m_burstkey` | Hold to save a burst of screenshots to `avp2m_burst\` for a report (virtual-key code, 48: the 0 key; 122 F11, 96 numpad 0) |

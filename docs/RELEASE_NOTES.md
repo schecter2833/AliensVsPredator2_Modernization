@@ -25,6 +25,10 @@
 
 - The burst screenshot key is now the 0 key (above the letters; was F11). `avp2m_burstkey` picks another (122 for F11, 96 for numpad 0).
 
+### First-person weapon on wide screens
+
+- The weapon and hands now sit against the sides of a wide screen the way they sat against the sides of the 4:3 picture they were made for: the pulse rifle reaches the right edge (its cut-off back stays off screen), the knife hand the left. Same size and height as at 4:3; nothing in the middle of the screen moves. `avp2m_vmanchor` (percent, 100; 0 puts them back in the middle).
+
 ### View tuning panel
 
 - Press Delete in game: the mouse is freed and a panel shows sliders for the level's field of view and the first-person weapon's field of view, size and position, and a stretch that spreads the weapon's near end out to the screen's edge (the cut-off back of the pulse rifle no longer shows on a wide screen). The game pauses while it is open, as with the Escape menu (input off, the world stopped). Changes show at once; closing the panel (Delete again) saves them to `avp2m_view.cfg`. `avp2m_devkey` picks another key.
