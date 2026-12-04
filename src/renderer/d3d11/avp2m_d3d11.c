@@ -118,6 +118,15 @@ static int g_nmarks;
 static float g_disp_x0, g_disp_y0, g_disp_s;   /* game pixel (0,0) and scale in the window, from the last Present */
 
 static ID3D11Device        *g_dev;
+/* avp2m_prof (frame timing, see prof_frame_end) */
+enum { PF_SCENE, PF_MODELS, PF_SPRITES, PF_PRESENT, PF_SWAP, PF_FRAME, PF_WELD, PF_WNRM, PF_HOOK, PF_LIGHTS, PF_GRID, PF_DRAWS, PF_VERTS, PF_TWIN, PF_TRIS, PF_TEX, PF_N };
+enum { PG_START, PG_MODELS0, PG_MODELS1, PG_SCENE_END, PG_POST0, PG_END, PG_N };
+static uint32_t g_pf_models, g_pf_mverts, g_pf_pn, g_pf_maxgroup, g_pf_welded;
+static void prof_begin(int i);
+static void prof_end(int i);
+static void prof_gpu(int mark);
+static void prof_frame_start(void);
+static void prof_frame_end(void);
 static ID3D11DeviceContext *g_ctx;
 static IDXGISwapChain      *g_swap;
 static ID3D11RenderTargetView *g_bb_rtv;
@@ -3997,18 +4006,64 @@ static float mw_dist(const float *a, const float *b)
     return sqrtf(x * x + y * y + z * z);
 }
 
+/* Put vertices with the same grid cell next to each other in g_mw_order (the order of the groups does not
+   matter): a hash table instead of sorting, which cost over 10 ms a frame with a dozen characters. */
+static void mw_group(uint32_t n)
+{
+    static int32_t *head, *next;
+    static uint8_t *done;
+    static uint32_t cap;
+    uint32_t size = 1, mask, i, out = 0;
+    while (size < n * 2) size <<= 1;
+    if (size > cap || !head) {
+        free(head); free(next); free(done);
+        cap = size < MAX_MODEL_VERTS * 2 ? MAX_MODEL_VERTS * 2 : size;
+        while (cap & (cap - 1)) cap &= cap - 1;
+        cap <<= 1;
+        head = (int32_t *)malloc(sizeof(int32_t) * cap);
+        next = (int32_t *)malloc(sizeof(int32_t) * MAX_MODEL_VERTS);
+        done = (uint8_t *)malloc(MAX_MODEL_VERTS);
+        if (!head || !next || !done) {   /* fall back to sorting */
+            free(head); free(next); free(done); head = next = NULL; done = NULL; cap = 0;
+            for (i = 0; i < n; i++) g_mw_order[i] = i;
+            qsort(g_mw_order, n, sizeof(uint32_t), mw_cmp);
+            return;
+        }
+    }
+    mask = size - 1;
+    memset(head, 0xFF, sizeof(int32_t) * size);
+    memset(done, 0, n);
+    for (i = 0; i < n; i++) {
+        const int32_t *k = g_mw_key + i * 3;
+        uint32_t h = ((uint32_t)k[0] * 73856093u) ^ ((uint32_t)k[1] * 19349663u) ^ ((uint32_t)k[2] * 83492791u);
+        h = (h ^ (h >> 15)) & mask;
+        next[i] = head[h];
+        head[h] = (int32_t)i;
+    }
+    for (i = 0; i < n; i++) {
+        const int32_t *k = g_mw_key + i * 3;
+        uint32_t h;
+        int32_t c;
+        if (done[i]) continue;
+        h = ((uint32_t)k[0] * 73856093u) ^ ((uint32_t)k[1] * 19349663u) ^ ((uint32_t)k[2] * 83492791u);
+        h = (h ^ (h >> 15)) & mask;
+        for (c = head[h]; c >= 0; c = next[c]) {
+            const int32_t *kc = g_mw_key + c * 3;
+            if (!done[c] && kc[0] == k[0] && kc[1] == k[1] && kc[2] == k[2]) { done[c] = 1; g_mw_order[out++] = (uint32_t)c; }
+        }
+    }
+}
+
 /* One grouping pass: vertices in the same cell of a 1/8-unit grid (shifted by off) are one place. Their
    normals are averaged, a place with other texture coordinates or skins among its vertices is a seam, and
    all take the smallest cap among them. */
-static void weld_pass(const float *pos, uint32_t first, uint32_t n, float off, uint8_t *seam)
+static void weld_pass(const float *pos, uint32_t first, uint32_t n, float off, uint8_t *seam, uint32_t *ord_out, uint8_t *start_out)
 {
     uint32_t i, j, k;
-    for (i = 0; i < n; i++) {
-        g_mw_order[i] = i;
+    for (i = 0; i < n; i++)
         for (k = 0; k < 3; k++) g_mw_key[i * 3 + k] = (int32_t)floorf(pos[(first + i) * 3 + k] * 8.0f + off);
-    }
     memcpy(g_mw_n, g_mw_n_src + first * 3, n * 12);
-    qsort(g_mw_order, n, sizeof(uint32_t), mw_cmp);
+    mw_group(n);
     for (i = 0; i < n; i = j) {
         float sum[3] = { 0, 0, 0 }, l, cap = 1e30f;
         int sm = 0;
@@ -4032,6 +4087,12 @@ static void weld_pass(const float *pos, uint32_t first, uint32_t n, float off, u
                 fabsf(pos[fj * 3 + 2] - pos[f0 * 3 + 2]) > 1e-3f) sm = 1;
             if (g_mw_cap && g_mw_cap[fj] < cap) cap = g_mw_cap[fj];
         }
+        if (j - i > g_pf_maxgroup) g_pf_maxgroup = j - i;
+        if (ord_out) {
+            memcpy(ord_out + i, g_mw_order + i, (j - i) * sizeof(uint32_t));
+            memset(start_out + i, 0, j - i);
+            start_out[i] = 1;
+        }
         for (k = i; k < j; k++) {
             if (sm) seam[g_mw_order[k]] = 1;
             if (g_mw_cap) g_mw_cap[first + g_mw_order[k]] = cap;
@@ -4045,6 +4106,42 @@ static void weld_pass(const float *pos, uint32_t first, uint32_t n, float off, u
         }
     }
 }
+
+/* The same averaging over groups found earlier (weld_pass with ord_out): no grid, no hashing */
+static void weld_apply(uint32_t first, uint32_t n, const uint32_t *ord, const uint8_t *start)
+{
+    uint32_t i, j, k;
+    memcpy(g_mw_n, g_mw_n_src + first * 3, n * 12);
+    for (i = 0; i < n; i = j) {
+        float sum[3] = { 0, 0, 0 }, l, cap = 1e30f;
+        for (j = i; j < n && (j == i || !start[j]); j++) {
+            const float *q = g_mw_n + ord[j] * 3;
+            int dup = 0;
+            for (k = i; k < j && !dup; k++) {
+                const float *r2 = g_mw_n + ord[k] * 3;
+                dup = fabsf(r2[0] - q[0]) < 1e-4f && fabsf(r2[1] - q[1]) < 1e-4f && fabsf(r2[2] - q[2]) < 1e-4f;
+            }
+            if (!dup) { sum[0] += q[0]; sum[1] += q[1]; sum[2] += q[2]; }
+            if (g_mw_cap && g_mw_cap[first + ord[j]] < cap) cap = g_mw_cap[first + ord[j]];
+        }
+        if (g_mw_cap) for (k = i; k < j; k++) g_mw_cap[first + ord[k]] = cap;
+        if (j - i < 2) continue;
+        l = sqrtf(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+        if (l < 1e-6f) continue;
+        for (k = i; k < j; k++) {
+            float *q = g_mw_n_src + (first + ord[k]) * 3;
+            q[0] = sum[0] / l; q[1] = sum[1] / l; q[2] = sum[2] / l;
+        }
+    }
+}
+
+/* Which vertices share a place hardly changes from frame to frame: the groups (and seams) of each model
+   are found again every 16 frames and reused in between (finding them was about 5 ms a frame with a
+   dozen characters). */
+#define WELD_CACHE 64
+typedef struct WeldCache { const void *obj; uint32_t n, age; uint32_t *ord[2]; uint8_t *start[2], *seam; } WeldCache;
+static WeldCache g_wc[WELD_CACHE];
+static const void *g_mw_obj;   /* the model whose pieces weld_model is given */
 
 static void weld_model(const float *pos, float *nb, uint32_t first, uint32_t end)
 {
@@ -4068,12 +4165,41 @@ static void weld_model(const float *pos, float *nb, uint32_t first, uint32_t end
         mw_encode(nb, first, n, NULL);
         return;
     }
-    memset(seam, 0, n);
-    /* twice, the second grid shifted half a cell: two positions a hair apart can straddle a cell edge in
-       one grid but not in both */
-    weld_pass(pos, first, n, 0.5f, seam);
-    weld_pass(pos, first, n, 0.0f, seam);
-    mw_encode(nb, first, n, seam);
+    g_pf_welded += n;
+    {
+        WeldCache *c = NULL, *empty = NULL, *oldest = &g_wc[0];
+        int w;
+        for (w = 0; w < WELD_CACHE; w++) {
+            if (g_wc[w].obj == g_mw_obj && g_mw_obj) { c = &g_wc[w]; break; }
+            if (!g_wc[w].obj && !empty) empty = &g_wc[w];
+            if (g_wc[w].age > oldest->age) oldest = &g_wc[w];
+        }
+        if (c && c->n == n && c->age < 16 && c->ord[0]) {
+            c->age++;
+            weld_apply(first, n, c->ord[0], c->start[0]);
+            weld_apply(first, n, c->ord[1], c->start[1]);
+            mw_encode(nb, first, n, c->seam);
+            return;
+        }
+        if (!c) c = empty ? empty : oldest;
+        if (c->n < n || !c->ord[0]) {
+            free(c->ord[0]); free(c->ord[1]); free(c->start[0]); free(c->start[1]); free(c->seam);
+            c->ord[0] = (uint32_t *)malloc(4 * n); c->ord[1] = (uint32_t *)malloc(4 * n);
+            c->start[0] = (uint8_t *)malloc(n); c->start[1] = (uint8_t *)malloc(n); c->seam = (uint8_t *)malloc(n);
+            if (!c->ord[0] || !c->ord[1] || !c->start[0] || !c->start[1] || !c->seam) {
+                free(c->ord[0]); free(c->ord[1]); free(c->start[0]); free(c->start[1]); free(c->seam);
+                memset(c, 0, sizeof *c);
+                c = NULL;
+            }
+        }
+        memset(seam, 0, n);
+        /* twice, the second grid shifted half a cell: two positions a hair apart can straddle a cell edge in
+           one grid but not in both */
+        weld_pass(pos, first, n, 0.5f, seam, c ? c->ord[0] : NULL, c ? c->start[0] : NULL);
+        weld_pass(pos, first, n, 0.0f, seam, c ? c->ord[1] : NULL, c ? c->start[1] : NULL);
+        if (c) { memcpy(c->seam, seam, n); c->obj = g_mw_obj; c->n = n; c->age = 0; }
+        mw_encode(nb, first, n, seam);
+    }
 }
 
 /* Switch model draws between the plain pipeline and the smoothing one (avp2m_smooth). */
@@ -4124,7 +4250,9 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
     float *nb = NULL;
     static uint32_t light[4096];
     D3D11_MAPPED_SUBRESOURCE mv, mc;
-    WVertex *vv;
+    WVertex *vv, *vv_map;
+    uint32_t *cc_map;
+    float *nb_map = NULL;
     uint32_t *cc, i, nv_out = 0, nd = 0, nmodels = 0, k, malpha = 0, ntrans = 0;
     int mblend = 0, mck = 0;
     static int logged, glog, mlog;
@@ -4136,8 +4264,18 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_mdl_vb, 0);
         return;
     }
-    vv = (WVertex *)mv.pData;
-    cc = (uint32_t *)mc.pData;
+    /* Vertices are built in CPU memory and copied to the mapped buffers in one go: the mapped memory is
+       write-combined, and writing it field by field across three buffers cost about 30 ms a frame with a
+       dozen characters on screen (avp2m_prof). */
+    {
+        static WVertex *vv_cpu;
+        static uint32_t *cc_cpu;
+        if (!vv_cpu) { vv_cpu = (WVertex *)malloc(sizeof(WVertex) * MAX_MODEL_VERTS); cc_cpu = (uint32_t *)malloc(4 * MAX_MODEL_VERTS); }
+        vv_map = (WVertex *)mv.pData;
+        cc_map = (uint32_t *)mc.pData;
+        vv = vv_cpu ? vv_cpu : vv_map;
+        cc = cc_cpu ? cc_cpu : cc_map;
+    }
     if (g_mdl_nvb && g_hs_pn && g_smooth > 0 && !g_smooth_off) {
         D3D11_MAPPED_SUBRESOURCE mn;
         if (!g_mw_pos_src) {
@@ -4148,14 +4286,19 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             g_mw_cap = (float *)malloc(sizeof(float) * MAX_MODEL_VERTS);
         }
         if (g_mw_pos_src && g_mw_n_src &&
-            SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_mdl_nvb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mn))) nb = (float *)mn.pData;
+            SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_mdl_nvb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mn))) {
+            static float *nb_cpu;
+            if (!nb_cpu) nb_cpu = (float *)malloc(12 * MAX_MODEL_VERTS);
+            nb_map = (float *)mn.pData;
+            nb = nb_cpu ? nb_cpu : nb_map;
+        }
     }
     for (i = 0; i < g_nvis_objs; i++) {
         uint8_t *o = g_vis_objs[i];
         const uint8_t *m, *pieces;
         const float *nodes;
         uint32_t nnodes, npieces, pi, hidden;
-        if (nb && i && nv_out > g_mw_last) weld_model(g_mw_pos_src, nb, g_mw_last, nv_out);   /* the previous model's pieces */
+        if (nb && i && nv_out > g_mw_last) { prof_begin(PF_WELD); g_mw_obj = g_vis_objs[i - 1]; weld_model(g_mw_pos_src, nb, g_mw_last, nv_out); prof_end(PF_WELD); }   /* the previous model's pieces */
         g_mw_last = nv_out;
         float om[12];
         if (g_burst_dump && readable(o, 0x200) && o[OBJ_TYPE] == 1) {
@@ -4257,7 +4400,10 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             float amb[3] = { 160, 160, 160 };
             const float *lp = (RD32(o, OBJ_FLAGS) & 0x40) ? campos : (const float *)(o + OBJ_POS);
             if (world) {
-                int ok = lightgrid_sample(world, lp, amb);
+                int ok;
+                prof_begin(PF_GRID);
+                ok = lightgrid_sample(world, lp, amb);
+                prof_end(PF_GRID);
                 if (mlog < 12 && (lp[0] != 0 || lp[1] != 0 || lp[2] != 0))
                     rlog("  model %p at %d,%d,%d: light grid %s %d,%d,%d", (void *)o, (int)lp[0], (int)lp[1], (int)lp[2],
                          ok ? "ok" : "unavailable", (int)amb[0], (int)amb[1], (int)amb[2]);
@@ -4271,7 +4417,9 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
              * with color = object color / 255 x 2. */
             {
                 float hadd[3], hcol[3];
+                prof_begin(PF_HOOK);
                 run_model_hook(o, hadd, hcol);
+                prof_end(PF_HOOK);
                 if (mlog < 12 && (lp[0] != 0 || lp[1] != 0 || lp[2] != 0))
                     rlog("    hook: light add %d,%d,%d color %d,%d,%d", (int)hadd[0], (int)hadd[1], (int)hadd[2],
                          (int)hcol[0], (int)hcol[1], (int)hcol[2]);
@@ -4282,8 +4430,9 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                     mamb[k] = hadd[k] / 255.0f + amb[k] / 255.0f * mcol[k];
                 }
             }
+            prof_begin(PF_LIGHTS);
             gather_model_lights(world, lp, readable(m, 0xAC) && *(const float *)(m + 0xA8) > 0 ?
-                                *(const float *)(m + 0xA8) : 64.0f);
+                                *(const float *)(m + 0xA8) : 64.0f); prof_end(PF_LIGHTS);
             if (mlog < 12 && (lp[0] != 0 || lp[1] != 0 || lp[2] != 0)) {
                 rlog("    %d lights%s, global light %d,%d,%d dir %d,%d,%d (x100)", g_nmlights,
                      (RD32(o, OBJ_FLAGS) & 0x40) ? " (camera-space model)" : "",
@@ -4384,14 +4533,17 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             if (pi < 32 && (hidden & (1u << pi))) continue;
             if (!readable(pc, 0x44)) continue;
             verts = RDPTR(pc, 0x04); nverts = RD32(pc, 0x08);
+            g_pf_mverts += nverts;
             tris = RDPTR(pc, 0x14); ntris = RD32(pc, 0x18);
             if (!nverts || nverts > 4096 || !ntris || !readable(verts, nverts * 0x20) || !readable(tris, ntris * 0x20))
                 continue;
             if (nv_out + ntris * 3 > MAX_MODEL_VERTS || nd >= 1024) break;
             skin = RD32(pc, 0x24);   /* skin index: piece +0x24, as both stock renderers read it (d3d.ren 0x1000447a) */
             if (skin > 3) skin = 0;
+            prof_begin(PF_TEX);
             if (RD32(o, 0x1C0 + skin * 4)) tex = get_texture((void *)(uintptr_t)RD32(o, 0x1C0 + skin * 4));
             if (!tex && RD32(o, 0x1C0)) tex = get_texture((void *)(uintptr_t)RD32(o, 0x1C0));
+            prof_end(PF_TEX);
             {   /* environment map (stock FUN_10024589): object FLAG_ENVIRONMENTMAP (flags 0x08) and a texture
                    linked from the skin's SharedTexture +0x28; stage 1, D3DTOP_ADDSIGNED */
                 const uint8_t *ss2 = (const uint8_t *)(uintptr_t)RD32(o, 0x1C0 + skin * 4);
@@ -4405,6 +4557,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                          (unsigned long)RD32(o, OBJ_FLAGS), (unsigned long)skin, (unsigned long)RD32(ss2, 0x28), penv ? "on" : "off");
                 }
             }
+            prof_begin(PF_VERTS);
             for (vi = 0; vi < nverts; vi++) {
                 const uint8_t *v = verts + vi * 0x20, *w = RDPTR(v, 0);
                 uint32_t nw = *(const uint16_t *)(v + 4), k;
@@ -4486,6 +4639,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                     light[vi] = ch[0] | (ch[1] << 8) | (ch[2] << 16);
                 }
             }
+            prof_end(PF_VERTS);
             if (pdiag) {
                 float mn[3] = { 1e9f, 1e9f, 1e9f }, mx[3] = { -1e9f, -1e9f, -1e9f };
                 uint32_t q2, nzero = 0, nbad = 0;
@@ -4590,6 +4744,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                     }
                 }
             }
+            prof_begin(PF_TWIN);
             {   /* Twin pieces: same vertex positions with reversed winding and their own texture mapping (the menu
                    alien's teeth: pieces 6/10, 7/11 are the outside and the inside). Drawn double-sided they lie on
                    top of each other, the later one wins and rounding makes them trade pixels; stock culls back
@@ -4616,6 +4771,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                     if (k3 == nverts) { pcull = g_twin_cull; break; }
                 }
             }
+            prof_end(PF_TWIN);
             if (g_mdl_cull) {
                 /* Stock draws models with back faces culled (it hides the inside of the eyelids and eye sockets
                    of the menu marine, and the inside of the alien's teeth). A mirrored object matrix (negative
@@ -4626,7 +4782,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             }
             {
                 uint32_t nn = nverts < 4096 ? nverts : 4096, q;
-                weld_normals(skinned, wnrm, nn);
+                prof_begin(PF_WNRM); weld_normals(skinned, wnrm, nn); prof_end(PF_WNRM);
                 for (q = 0; q < nn; q++) {
                     vnrm[q * 2] = wnrm[q * 3] * cr[0] + wnrm[q * 3 + 1] * cr[1] + wnrm[q * 3 + 2] * cr[2];
                     vnrm[q * 2 + 1] = wnrm[q * 3] * cu[0] + wnrm[q * 3 + 1] * cu[1] + wnrm[q * 3 + 2] * cu[2];
@@ -4655,11 +4811,13 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             }
             list[nd].ld[4] = penv ? 0.0f : 1.0f;
             list[nd].pn = !penv && tex && tex->gmode > 0 && nb != NULL;   /* characters (skins with a sheen type) */
+            g_pf_pn += list[nd].pn ? 1 : 0;
             list[nd].tex = tex;
             list[nd].env = penv;
             list[nd].cull = pcull;
             list[nd].first = nv_out;
             list[nd].blend = mblend;
+            prof_begin(PF_TRIS);
             for (ti = 0; ti < ntris; ti++) {
                 const uint8_t *t = tris + ti * 0x20;
                 const float *uv = (const float *)(t + 8);
@@ -4692,11 +4850,17 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                     nv_out++;
                 }
             }
+            prof_end(PF_TRIS);
             list[nd].count = nv_out - list[nd].first;
+            g_pf_models++;
             nd++;
         }
     }
-    if (nb && nv_out > g_mw_last) weld_model(g_mw_pos_src, nb, g_mw_last, nv_out);   /* the last model's pieces */
+    if (nb && nv_out > g_mw_last) { prof_begin(PF_WELD); g_mw_obj = g_nvis_objs ? g_vis_objs[g_nvis_objs - 1] : NULL; weld_model(g_mw_pos_src, nb, g_mw_last, nv_out); prof_end(PF_WELD); }   /* the last model's pieces */
+    prof_begin(PF_DRAWS);
+    if (vv != vv_map) memcpy(vv_map, vv, sizeof(WVertex) * nv_out);
+    if (cc != cc_map) memcpy(cc_map, cc, 4 * nv_out);
+    if (nb && nb != nb_map) memcpy(nb_map, nb, 12 * nv_out);
     ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_mdl_vb, 0);
     ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_mdl_cvb, 0);
     if (nb) ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_mdl_nvb, 0);
@@ -4786,6 +4950,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         if (tlog < 5) { rlog("models: %lu translucent or additive pieces", (unsigned long)ntrans); tlog++; }
         set_model_light(NULL, NULL);
     }
+    prof_end(PF_DRAWS);
 }
 
 /* ------------------------------------------------------------------ */
@@ -6477,9 +6642,15 @@ static void render_world(const uint8_t *sd)
 
     set_world_rows(NULL);
     write_dlights_f(pos, 0, 1);   /* models are lit on the CPU; fog stays on */
+    prof_gpu(PG_MODELS0);
+    prof_begin(PF_MODELS);
     draw_models(pos, r, u, f);
+    prof_end(PF_MODELS);
+    prof_gpu(PG_MODELS1);
     g_burst_dump = 0;
+    prof_begin(PF_SPRITES);
     draw_sprites(pos, r, u, f);
+    prof_end(PF_SPRITES);
 
     if (g_invert_hack && g_blend_invert && rc) {
         /* InvertHack (alien Hunting vision): stock d3d_DrawLightScalePoly draws, after every object, a
@@ -7074,9 +7245,172 @@ static int __cdecl r_render_scene(void *scene)
             }
     }
     add_attachments();
+    prof_frame_start();
+    prof_begin(PF_SCENE);
     if (g_ctx) render_world(sd);
+    prof_end(PF_SCENE);
+    prof_gpu(PG_SCENE_END);
     return 1;
 }
+
+/* avp2m_prof 1: where a frame's time goes, logged every 5 s: CPU time of the scene (world, models, sprites),
+   of present (with and without the swap chain's Present, which waits for vsync), and the GPU time of the
+   same parts from timestamp queries (read back three frames late, so nothing stalls). */
+#define PROF_RING 4
+static int g_prof = -1;
+static LARGE_INTEGER g_pf_freq;
+static double g_pf_acc[PF_N], g_pg_acc[PG_N];
+static uint32_t g_pf_frames, g_pg_frames;
+static LARGE_INTEGER g_pf_t0[PF_N], g_pf_last_frame;
+static ID3D11Query *g_pq_dis[PROF_RING], *g_pq_ts[PROF_RING][PG_N];
+static int g_pq_cur, g_pq_used[PROF_RING], g_pq_mark[PROF_RING][PG_N];
+static DWORD g_pf_log;
+static void prof_begin(int i) { if (g_prof > 0) QueryPerformanceCounter(&g_pf_t0[i]); }
+static void prof_end(int i)
+{
+    LARGE_INTEGER t;
+    if (g_prof <= 0) return;
+    QueryPerformanceCounter(&t);
+    g_pf_acc[i] += (double)(t.QuadPart - g_pf_t0[i].QuadPart) * 1000.0 / (double)g_pf_freq.QuadPart;
+}
+static void prof_gpu(int mark)
+{
+    int r = g_pq_cur;
+    if (g_prof <= 0 || !g_ctx || !g_pq_ts[r][mark] || !g_pq_used[r]) return;
+    ID3D11DeviceContext_End(g_ctx, (ID3D11Asynchronous *)g_pq_ts[r][mark]);
+    g_pq_mark[r][mark] = 1;
+}
+/* avp2m_prof: who sleeps between frames (the game's own frame cap) */
+static void (WINAPI *real_Sleep)(DWORD);
+static uint32_t g_pf_sleeps, g_pf_sleep_ms;
+static double g_pf_sleep_real;
+static void WINAPI prof_Sleep(DWORD ms)
+{
+    LARGE_INTEGER a, b;
+    QueryPerformanceCounter(&a);
+    real_Sleep(ms);
+    QueryPerformanceCounter(&b);
+    g_pf_sleeps++;
+    g_pf_sleep_ms += ms;
+    {   /* where from: the first callers, as module + offset */
+        static void *seen[8];
+        static int nseen;
+        void *ra = __builtin_return_address(0);
+        int i;
+        for (i = 0; i < nseen && seen[i] != ra; i++) ;
+        if (i == nseen && nseen < 8) {
+            HMODULE hm = NULL;
+            char nm[MAX_PATH] = "?";
+            seen[nseen++] = ra;
+            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)ra, &hm))
+                GetModuleFileNameA(hm, nm, sizeof nm);
+            rlog("prof: Sleep(%lu) called from %s +0x%lx", (unsigned long)ms, strrchr(nm, '\\') ? strrchr(nm, '\\') + 1 : nm,
+                 (unsigned long)((uintptr_t)ra - (uintptr_t)hm));
+        }
+    }
+    if (g_pf_freq.QuadPart) g_pf_sleep_real += (double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)g_pf_freq.QuadPart;
+}
+static void prof_hook_sleep(void)
+{
+    static const char *mods[] = { NULL, "cshell.dll", "object.lto", "server.dll" };
+    static HMODULE done[4];
+    int i;
+    for (i = 0; i < 4; i++) {
+        HMODULE m = mods[i] ? GetModuleHandleA(mods[i]) : GetModuleHandleA(NULL);
+        if (!m || m == done[i]) continue;
+        done[i] = m;
+        if (avp2m_patch_import(m, "kernel32.dll", "Sleep", (void *)prof_Sleep, real_Sleep ? NULL : (void **)&real_Sleep))
+            rlog("prof: Sleep hooked in %s", mods[i] ? mods[i] : "lithtech.exe");
+    }
+}
+static void prof_frame_start(void)
+{
+    int r, k;
+    if (g_prof < 0) g_prof = cvar_int("avp2m_prof", 0);
+    if (g_prof <= 0 || !g_dev || !g_ctx) return;
+    prof_hook_sleep();
+    if (!g_pf_freq.QuadPart) QueryPerformanceFrequency(&g_pf_freq);
+    if (!g_pq_dis[0]) {
+        D3D11_QUERY_DESC qd = { D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
+        for (r = 0; r < PROF_RING; r++) {
+            qd.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+            ID3D11Device_CreateQuery(g_dev, &qd, &g_pq_dis[r]);
+            qd.Query = D3D11_QUERY_TIMESTAMP;
+            for (k = 0; k < PG_N; k++) ID3D11Device_CreateQuery(g_dev, &qd, &g_pq_ts[r][k]);
+        }
+    }
+    r = g_pq_cur;
+    if (g_pq_used[r]) return;   /* this frame is already open */
+    g_pq_used[r] = 1;
+    memset(g_pq_mark[r], 0, sizeof g_pq_mark[r]);
+    if (g_pq_dis[r]) ID3D11DeviceContext_Begin(g_ctx, (ID3D11Asynchronous *)g_pq_dis[r]);
+    prof_gpu(PG_START);
+}
+static void prof_frame_end(void)
+{
+    int r = g_pq_cur, k, old;
+    LARGE_INTEGER t;
+    if (g_prof <= 0 || !g_ctx) return;
+    QueryPerformanceCounter(&t);
+    if (g_pf_last_frame.QuadPart)
+        g_pf_acc[PF_FRAME] += (double)(t.QuadPart - g_pf_last_frame.QuadPart) * 1000.0 / (double)g_pf_freq.QuadPart;
+    g_pf_last_frame = t;
+    g_pf_frames++;
+    if (g_pq_used[r]) {
+        prof_gpu(PG_END);
+        if (g_pq_dis[r]) ID3D11DeviceContext_End(g_ctx, (ID3D11Asynchronous *)g_pq_dis[r]);
+    }
+    /* read the oldest frame in the ring, without waiting */
+    old = (r + 1) % PROF_RING;
+    if (g_pq_used[old] == 2) {
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj;
+        UINT64 ts[PG_N];
+        int ok = ID3D11DeviceContext_GetData(g_ctx, (ID3D11Asynchronous *)g_pq_dis[old], &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK;
+        for (k = 0; ok && k < PG_N; k++)
+            if (g_pq_mark[old][k] && ID3D11DeviceContext_GetData(g_ctx, (ID3D11Asynchronous *)g_pq_ts[old][k], &ts[k], sizeof ts[k], D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) ok = 0;
+        if (ok && !dj.Disjoint && dj.Frequency && g_pq_mark[old][PG_START] && g_pq_mark[old][PG_END]) {
+            double f = 1000.0 / (double)dj.Frequency;
+            g_pg_acc[PG_END] += (double)(ts[PG_END] - ts[PG_START]) * f;
+            if (g_pq_mark[old][PG_MODELS0] && g_pq_mark[old][PG_MODELS1]) {
+                g_pg_acc[PG_MODELS1] += (double)(ts[PG_MODELS1] - ts[PG_MODELS0]) * f;
+                g_pg_acc[PG_MODELS0] += (double)(ts[PG_MODELS0] - ts[PG_START]) * f;
+            }
+            if (g_pq_mark[old][PG_SCENE_END] && g_pq_mark[old][PG_MODELS1]) g_pg_acc[PG_SCENE_END] += (double)(ts[PG_SCENE_END] - ts[PG_MODELS1]) * f;
+            if (g_pq_mark[old][PG_POST0]) g_pg_acc[PG_POST0] += (double)(ts[PG_END] - ts[PG_POST0]) * f;
+            g_pg_frames++;
+        }
+        g_pq_used[old] = 0;
+    }
+    if (g_pq_used[r]) g_pq_used[r] = 2;
+    g_pq_cur = (r + 1) % PROF_RING;
+    if (g_pq_used[g_pq_cur]) g_pq_used[g_pq_cur] = 0;   /* not read back in time: dropped */
+    if (!g_pf_log) g_pf_log = GetTickCount();
+    if (GetTickCount() - g_pf_log >= 5000 && g_pf_frames) {
+        double n = g_pf_frames, gn = g_pg_frames ? g_pg_frames : 1;
+#define PM(x) (int)((x) * 100.0 + 0.5)
+        rlog("prof (ms x100): frame %d (%d fps) | CPU scene %d (models %d, sprites %d) present %d (swap/vsync %d) | "
+             "GPU frame %d: world %d, models %d, rest of scene %d, post %d | %d model pieces (%d smoothed), %d model verts per frame",
+             PM(g_pf_acc[PF_FRAME] / n), (int)(n * 1000.0 / (GetTickCount() - g_pf_log)), PM(g_pf_acc[PF_SCENE] / n), PM(g_pf_acc[PF_MODELS] / n),
+             PM(g_pf_acc[PF_SPRITES] / n), PM(g_pf_acc[PF_PRESENT] / n), PM(g_pf_acc[PF_SWAP] / n),
+             PM(g_pg_acc[PG_END] / gn), PM(g_pg_acc[PG_MODELS0] / gn), PM(g_pg_acc[PG_MODELS1] / gn), PM(g_pg_acc[PG_SCENE_END] / gn), PM(g_pg_acc[PG_POST0] / gn),
+             (int)(g_pf_models / n), (int)(g_pf_pn / n), (int)(g_pf_mverts / n));
+        rlog("prof (ms x100) models: weld %d, weld_normals %d, light hook %d, gather lights %d, light grid %d, after skinning (upload, draws) %d",
+             PM(g_pf_acc[PF_WELD] / n), PM(g_pf_acc[PF_WNRM] / n), PM(g_pf_acc[PF_HOOK] / n), PM(g_pf_acc[PF_LIGHTS] / n),
+             PM(g_pf_acc[PF_GRID] / n), PM(g_pf_acc[PF_DRAWS] / n));
+        rlog("prof weld: %d vertices a frame, largest group %d | Sleep per frame: %d calls, %d ms asked, %d ms x100 slept",
+             (int)(g_pf_welded / n), (int)g_pf_maxgroup, (int)(g_pf_sleeps / n), (int)(g_pf_sleep_ms / n), PM(g_pf_sleep_real / n));
+        g_pf_sleeps = g_pf_sleep_ms = 0; g_pf_sleep_real = 0;
+        g_pf_welded = g_pf_maxgroup = 0;
+        rlog("prof (ms x100) pieces: vertices (skin, light) %d, twin check %d, triangles %d, get_texture %d",
+             PM(g_pf_acc[PF_VERTS] / n), PM(g_pf_acc[PF_TWIN] / n), PM(g_pf_acc[PF_TRIS] / n), PM(g_pf_acc[PF_TEX] / n));
+#undef PM
+        memset(g_pf_acc, 0, sizeof g_pf_acc);
+        memset(g_pg_acc, 0, sizeof g_pg_acc);
+        g_pf_frames = g_pg_frames = g_pf_models = g_pf_mverts = g_pf_pn = 0;
+        g_pf_log = GetTickCount();
+    }
+}
+
 static void __cdecl r_render_command(int argc, char **argv) { (void)argc; (void)argv; }
 
 /* ------------------------------------------------------------------ */
@@ -7458,6 +7792,9 @@ static void present_frame(void)
     avp2m_movement_frame();   /* frame time for the M-14 spark chance */
     ID3D11ShaderResourceView *none = NULL;
 
+    prof_frame_start();
+    prof_begin(PF_PRESENT);
+    prof_gpu(PG_POST0);
     flush_batch();
     enforce_fullscreen_window();
     client_size(&cw, &ch);
@@ -7665,7 +8002,11 @@ static void present_frame(void)
         }
     }
     limit_frame_rate();
+    prof_begin(PF_SWAP);
+    prof_frame_end();   /* GPU end mark and readback before Present */
     IDXGISwapChain_Present(g_swap, g_vsync ? 1 : 0, 0);
+    prof_end(PF_SWAP);
+    prof_end(PF_PRESENT);
     g_batch_srv = NULL;
     begin_game_pass();
 }
@@ -7785,6 +8126,7 @@ static void plain_log(const char *what) { rlog("%s", what); }
    avp2m_cshell_image.bin in the game folder, addresses as in memory (offset = RVA), for finding crashes
    in game code that isn't on disk as a plain file (it is unpacked from a .rez to the temp folder). */
 static void ph_mode_list_fix(void);
+static void sp_frame_cap_fix(void);
 static void dump_cshell_image(void)
 {
     static HMODULE done;
@@ -7850,7 +8192,7 @@ static void __cdecl r_swap_buffers(uint32_t flags)
             on = cvar_int("avp2m_cursorhooks", 1) != 0;
             if (on) avp2m_cursor_hooks_init(cursor_log, cursor_map, NULL);
         }
-        if (now - last > 1000) { if (on) avp2m_hook_cursor_apis(); avp2m_screenpos_install(plain_log); avp2m_hook_game_clock(plain_log); avp2m_movement_fix(cvar_int("avp2m_movefix", 0), plain_log); avp2m_mouse_fix(cvar_int("avp2m_mousefix", 0), cvar_int("avp2m_mousegain", 200), plain_log); avp2m_host_safety(cvar_int("avp2m_hostsafety", 0), plain_log); avp2m_ph_fixes(cvar_int("avp2m_phfixes", 0), plain_log); avp2m_browser_safety(cvar_int("avp2m_browsersafety", 0), plain_log); avp2m_unified_menu(cvar_int("avp2m_unified", 0), plain_log); ensure_mouse_front(); dump_cshell_image(); ph_mode_list_fix(); last = now; }
+        if (now - last > 1000) { if (on) avp2m_hook_cursor_apis(); avp2m_screenpos_install(plain_log); avp2m_hook_game_clock(plain_log); avp2m_movement_fix(cvar_int("avp2m_movefix", 0), plain_log); avp2m_mouse_fix(cvar_int("avp2m_mousefix", 0), cvar_int("avp2m_mousegain", 200), plain_log); avp2m_host_safety(cvar_int("avp2m_hostsafety", 0), plain_log); avp2m_ph_fixes(cvar_int("avp2m_phfixes", 0), plain_log); avp2m_browser_safety(cvar_int("avp2m_browsersafety", 0), plain_log); avp2m_unified_menu(cvar_int("avp2m_unified", 0), plain_log); ensure_mouse_front(); dump_cshell_image(); ph_mode_list_fix(); sp_frame_cap_fix(); last = now; }
     }
     {   /* automated test runs: avp2m_quitafter N closes the game N seconds after the first frame */
         static DWORD t0;
@@ -8247,6 +8589,40 @@ static RenderMode *__cdecl ph_get_modes(void)
     }
     if (drop) g_ph_free_modes(drop);
     return keep;
+}
+
+/* AVP2's single player is held at 60 frames a second by the client shell (AVP2 1.0.9.6 cshell.dll + 0x7AF2C,
+   CGameClientShell: the FrameLimit console variable counts only in multiplayer; single player always takes
+   60.0, then waits out the rest of the 1/60 s with a Sleep(0) spin, which avp2m_prof showed as about 9 ms of
+   every frame). The 60.0 the code loads is pointed at our own value instead: avp2m_maxfps when set, else
+   1000 (no practical cap: vsync or the display decides). avp2m_sp60 1 keeps the stock 60. Applied only when
+   the code is byte for byte the known one. Primal Hunt's client shell has no such cap. */
+static double g_sp_fps = 1000.0;
+static void sp_frame_cap_fix(void)
+{
+    static const uint8_t sig[] = { 0x85, 0xC0, 0x75, 0x08, 0xDD, 0x05 };
+    static HMODULE done;
+    HMODULE m = GetModuleHandleA("cshell.dll");
+    uint8_t *site;
+    DWORD old;
+    int mf;
+    if (!m) return;
+    mf = cvar_int("avp2m_maxfps", 0);
+    g_sp_fps = mf > 0 && mf <= 1000 ? (double)mf : 1000.0;
+    if (m == done) return;
+    done = m;
+    if (avp2m_engine_build() == 1 || cvar_int("avp2m_sp60", 0)) return;
+    site = (uint8_t *)m + 0x7AF31;
+    if (!readable(site, 16) || memcmp(site, sig, sizeof sig) || site[10] != 0xEB || site[11] != 0x15) {
+        rlog("single player frame cap: client shell not recognised, left at its own setting");
+        return;
+    }
+    if (*(const double *)(uintptr_t)*(const uint32_t *)(site + 6) != 60.0) return;
+    if (!VirtualProtect(site + 6, 4, PAGE_EXECUTE_READWRITE, &old)) return;
+    *(uint32_t *)(site + 6) = (uint32_t)(uintptr_t)&g_sp_fps;
+    VirtualProtect(site + 6, 4, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), site, 16);
+    rlog("single player frame cap: 60 lifted (now avp2m_maxfps, or none when 0; avp2m_sp60 1 keeps 60)");
 }
 
 static void ph_mode_list_fix(void)

@@ -83,6 +83,9 @@ When it's done you can delete the `avp2m_texwork` folder. Keep `mods\textures`. 
 | `avp2m_texmods 0/1` | replacement textures off / on |
 | `avp2m_normals` | normal map strength in percent (100) |
 | `avp2m_gloss` | sheen on aliens and predators, and the small glint on humans' bare metal, in percent (100) |
+| `avp2m_sp60` | 1 keeps AVP2 single player at its original 60 frames a second (0: follows `avp2m_maxfps`) |
+| `avp2m_softlight` | characters' light wrapped and rolled off instead of clipped (1) |
+| `avp2m_prof` | 1 writes frame timing (CPU and GPU) to the log every 5 seconds |
 | `avp2m_smooth` | model smoothing strength in percent (100; being tested) |
 | `avp2m_smoothdetail` | how finely smoothed models are subdivided (160) |
 | `avp2m_displace` | displacement strength in percent (100, up to 400; being tested) |

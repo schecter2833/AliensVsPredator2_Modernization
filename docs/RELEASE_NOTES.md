@@ -8,6 +8,12 @@
 - `PACK_TEXTURES.bat` does it for anything it packs. If you packed before this release, run `SHARPEN_STARS.bat` once (about a minute per game).
 - These textures are kept uncompressed, because compression would blur the points again.
 
+### Faster
+
+- Single player is no longer held at 60 frames a second. AVP2's client shell capped it there (the `FrameLimit` setting only counted in multiplayer) and spent the rest of each 1/60 s in a busy wait. The cap now follows `avp2m_maxfps` (0: none, so vsync or your display decides). `avp2m_sp60 1` keeps the old 60. Primal Hunt had no such cap.
+- Scenes with many characters ran far slower than they should: the marine intro's hangar went from about 19 to about 140 frames a second (3440x1440, RTX 5070 Ti). Model vertices are now built in system memory and copied to the GPU in one go, and the smoothing's vertex matching uses a hash table and is reused between frames instead of being sorted again each frame.
+- `avp2m_prof 1` writes where each frame's time goes to the log every 5 seconds.
+
 ### Humans less shiny
 
 - Marines and other humans no longer have a sheen or a bright rim: cloth and skin are as matte as the level's surfaces, with a softer relief so fabric doesn't crinkle like plastic. Only bare metal (grey, fairly bright parts) keeps a small highlight from a real light.
