@@ -28,6 +28,7 @@
 #include "../../compat/movement_fix.h"
 #include "../../compat/mouse_fix.h"
 #include "../../compat/dinput_block.h"
+#include "../../compat/game_pause.h"
 #include "../../compat/host_safety.h"
 #include "../../compat/ph_fixes.h"
 #include "../../compat/browser_safety.h"
@@ -8510,6 +8511,7 @@ static void dev_toggle(void)
     if (g_dev_on) {
         avp2m_dinput_block(1, plain_log);
         avp2m_mouse_hold(1, plain_log);
+        avp2m_game_pause(1, plain_log);
         avp2m_cursor_set_free(1);
         while (ShowCursor(TRUE) < 0 && g_dev_shows < 50) g_dev_shows++;
         g_dev_dirty = 1;
@@ -8517,6 +8519,7 @@ static void dev_toggle(void)
     } else {
         avp2m_dinput_block(0, plain_log);
         avp2m_mouse_hold(0, plain_log);
+        avp2m_game_pause(0, plain_log);
         avp2m_cursor_set_free(0);
         while (g_dev_shows > 0) { ShowCursor(FALSE); g_dev_shows--; }
         if (g_dev_drag >= 0) ReleaseCapture();

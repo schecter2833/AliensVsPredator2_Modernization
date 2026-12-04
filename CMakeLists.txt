@@ -34,6 +34,7 @@ add_library(avp2m_d3d11 SHARED
   src/compat/movement_fix.c
   src/compat/mouse_fix.c
   src/compat/dinput_block.c
+  src/compat/game_pause.c
   src/compat/host_safety.c
   src/compat/ph_fixes.c
   src/compat/browser_safety.c

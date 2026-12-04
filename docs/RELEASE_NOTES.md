@@ -27,7 +27,7 @@
 
 ### View tuning panel
 
-- Press Delete in game: the mouse is freed and a panel shows sliders for the level's field of view and the first-person weapon's field of view, size and position, and a stretch that spreads the weapon's near end out to the screen's edge (the cut-off back of the pulse rifle no longer shows on a wide screen). The view does not turn while it is open. Changes show at once; closing the panel (Delete again) saves them to `avp2m_view.cfg`. `avp2m_devkey` picks another key.
+- Press Delete in game: the mouse is freed and a panel shows sliders for the level's field of view and the first-person weapon's field of view, size and position, and a stretch that spreads the weapon's near end out to the screen's edge (the cut-off back of the pulse rifle no longer shows on a wide screen). The game pauses while it is open, as with the Escape menu (input off, the world stopped). Changes show at once; closing the panel (Delete again) saves them to `avp2m_view.cfg`. `avp2m_devkey` picks another key.
 
 ### Humans less shiny
 
