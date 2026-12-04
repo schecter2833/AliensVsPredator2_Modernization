@@ -14,8 +14,14 @@
 - Scenes with many characters ran far slower than they should: the marine intro's hangar went from about 19 to about 140 frames a second (3440x1440, RTX 5070 Ti). Model vertices are now built in system memory and copied to the GPU in one go, and the smoothing's vertex matching uses a hash table and is reused between frames instead of being sorted again each frame.
 - `avp2m_prof 1` writes where each frame's time goes to the log every 5 seconds.
 
+### HDR display output (new, off by default)
+
+- `avp2m_hdrout 1` (with `avp2m_hdr` on and Windows HDR turned on): the game goes to an HDR display. The picture sits at paper white (`avp2m_paperwhite`, 200 nits) and the 3D scene's highlights rise above it to `avp2m_peaknits` (1000): muzzle flashes, lamps, explosions. The HUD and menus stay at paper white.
+
 ### Humans less shiny
 
+- Humans get a low-key film grade (`avp2m_humangrade`, 100): colours a little greyer and cooler, highlights eased, a touch darker, after the marines in the films.
+- Displacement (the height-map surface detail) now applies to aliens only; on predators and humans it looked lumpy rather than detailed. Their smoothing stays.
 - Marines and other humans no longer have a sheen or a bright rim: cloth and skin are as matte as the level's surfaces, with a softer relief so fabric doesn't crinkle like plastic. Only bare metal (grey, fairly bright parts) keeps a small highlight from a real light.
 
 ### Fixed
