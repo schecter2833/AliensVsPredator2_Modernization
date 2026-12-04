@@ -170,6 +170,13 @@ Builds on the D3D11 renderer.
 ## Modern track: our own game code, single player first
 A diverging edition for single player and modding, built on the same renderer and tools. It may change game code and data formats freely; it never ships the games' own files (players bring their installs, as for the Compatible track).
 
+Reference for the later steps (suggested by the project owner): Monolith's own later LithTech generation,
+Jupiter EX (F.E.A.R., Condemned: Criminal Origins, Condemned 2: Bloodshot), shows where the engine family
+went: a Direct3D 9 renderer with per-pixel lighting, normal and specular maps and dynamic shadows. It is a
+rebuilt engine rather than a later Talon (AVP2's engine is a branch of LithTech 2.2), so its value here is
+as a design and look reference (materials, light, how characters sit in their scenes), and F.E.A.R.'s
+public modding tools show its content formats; no code is taken from it.
+
 ### M0: Foundation
 - [ ] Decide the code base for game logic: in-memory patches at first (as today), then the client shell and server objects rebuilt from source. Before shipping modified game code built from Monolith's AVP2 SDK, check what its licence allows next to GPL-3.0; the reconstruction projects (AVP2-Reconstructed, avp2src) are the other route.
 - [ ] Its own launcher mode and save folder, so it never mixes with a stock install or the Compatible track.

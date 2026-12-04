@@ -415,6 +415,37 @@ static void soften(Img *im, float amount)
     free(b.p);
 }
 
+/* Human skins: a fine grain (luminance, a little softened so it reads as weave and pores rather than
+   pixels): the upscale leaves cloth and skin as flat painted areas, a cel-shaded look on characters. */
+static void add_grain(Img *im, float amount)
+{
+    unsigned x, y, w = im->w, h = im->h;
+    float *n = (float *)malloc(sizeof(float) * w * h), *t = (float *)malloc(sizeof(float) * w * h);
+    uint32_t s = 0x9E3779B9u ^ (w * 7919u + h);
+    if (!n || !t) { free(n); free(t); return; }
+    for (y = 0; y < (size_t)w * h; y++) {   /* uniform sum of 4: close to a normal distribution, sd 1 */
+        float v = 0;
+        int k;
+        for (k = 0; k < 4; k++) { s ^= s << 13; s ^= s >> 17; s ^= s << 5; v += (float)(s & 0xFFFF) / 65535.0f; }
+        n[y] = (v - 2.0f) * 1.732f;
+    }
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {   /* 3x3 tent, wrapping: softened, sd about 0.5 */
+        float v = 0;
+        int dx, dy;
+        for (dy = -1; dy <= 1; dy++) for (dx = -1; dx <= 1; dx++)
+            v += n[((y + h + dy) % h) * w + (x + w + dx) % w] * (float)((2 - abs(dx)) * (2 - abs(dy)));
+        t[y * w + x] = v / 16.0f * 2.0f;
+    }
+    for (y = 0; y < (size_t)w * h; y++) {
+        uint8_t *p = im->p + (size_t)y * 4;
+        float lum = (p[0] + p[1] + p[2]) / 3.0f, g = t[y] * amount * (0.4f + 0.6f * (lum > 128 ? 1 : lum / 128));
+        int c;
+        for (c = 0; c < 3; c++) { float v = p[c] + g; p[c] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v + 0.5f); }
+    }
+    free(n);
+    free(t);
+}
+
 /* Box blur of radius r, wrapping (textures repeat), each direction a running sum: the same cost at any r */
 static void box_blur(float *a, float *tmp, unsigned w, unsigned h, int r)
 {
@@ -721,7 +752,7 @@ static void pack_tree(const char *dir)
             im.p = read_png(src, &im.w, &im.h);
             if (!im.p) { g_pk_bad++; continue; }
             for (i = 0; i < (size_t)im.w * im.h && !alpha; i++) if (im.p[i * 4 + 3] < 250) alpha = 1;
-            if (kind == KIND_HUMAN) soften(&im, 0.45f);
+            if (kind == KIND_HUMAN) { soften(&im, 0.3f); add_grain(&im, 3.0f); }
             if (kind != KIND_FLAT) {
                 /* slopes: k for a 4x upscale; human skin only fine detail and gently */
                 Img nm = normal_map(&im, kind == KIND_HUMAN ? 1.5f : kind == KIND_CREATURE ? 7.0f : 5.0f, kind == KIND_HUMAN);
