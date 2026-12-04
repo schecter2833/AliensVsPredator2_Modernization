@@ -153,3 +153,5 @@ Open an issue on the project's GitHub page. Include:
 - what you expected and what you saw;
 - `avp2m_d3d11.log`;
 - a screenshot if you can.
+
+| `avp2m_devkey` | Opens the view tuning panel (virtual-key code, 46: Delete; 0 off): frees the mouse, with sliders for the level FOV and the view models' FOV and position. Values are saved to `avp2m_view.cfg` in the game folder when it closes and used from then on; delete the file to go back to `avp2m_fov`, `avp2m_vmfov`, `avp2m_vmx`/`vmy`/`vmz` |

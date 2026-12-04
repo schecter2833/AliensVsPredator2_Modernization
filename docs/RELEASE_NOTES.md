@@ -21,6 +21,10 @@
 - Muzzle flashes (`avp2m_glowmuzzle`, 180%) and lamp flares and flashlights (`avp2m_glowlights`, 140%) are brighter light sources with `avp2m_hdr` on, so they glow and reach the HDR display's peak.
 - Richer colour on sprites and particles (`avp2m_sprsat`, 140%).
 
+### View tuning panel
+
+- Press Delete in game: the mouse is freed and a panel shows sliders for the level's field of view and the first-person weapon's field of view and position. Changes show at once; closing the panel (Delete again) saves them to `avp2m_view.cfg`. `avp2m_devkey` picks another key.
+
 ### Humans less shiny
 
 - Humans get a low-key film grade (`avp2m_humangrade`, 100): colours a little greyer and cooler, highlights eased, a touch darker, after the marines in the films.

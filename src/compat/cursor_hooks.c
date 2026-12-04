@@ -40,6 +40,9 @@ static GetCursorPos_t real_GetCursorPos;
 static volatile LONG g_ncalls[5];
 static volatile LONG g_show_count;     /* game's view: last ShowCursor result */
 static volatile LONG g_last_cursor;    /* last cursor handle the game set */
+static volatile LONG g_free;           /* the renderer's dev panel has the cursor: the game may not move or clip it */
+
+void avp2m_cursor_set_free(int on) { InterlockedExchange(&g_free, on != 0); if (on && real_ClipCursor) real_ClipCursor(NULL); }
 
 /* Log the first 8 calls of each kind, then calls 16, 32, 64, ... */
 static int want_log(int kind, LONG *n)
@@ -53,6 +56,7 @@ static BOOL WINAPI hook_ClipCursor(const RECT *r)
     RECT m;
     char b[160];
     LONG n;
+    if (g_free) return TRUE;
     if (!r) {
         if (want_log(0, &n)) { wsprintfA(b, "ClipCursor(NULL) [call %ld]", n); g_log(b); }
         return real_ClipCursor(NULL);
@@ -72,6 +76,7 @@ static BOOL WINAPI hook_SetCursorPos(int x, int y)
     long p[2];
     char b[120];
     LONG n;
+    if (g_free) return TRUE;
     p[0] = x; p[1] = y;
     if (g_map) g_map(g_map_user, CURSOR_MAP_POINT, p);
     if (want_log(1, &n)) { wsprintfA(b, "SetCursorPos(%d,%d) -> %ld,%ld [call %ld]", x, y, p[0], p[1], n); g_log(b); }

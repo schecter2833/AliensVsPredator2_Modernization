@@ -33,13 +33,14 @@ add_library(avp2m_d3d11 SHARED
   src/compat/screenpos_hook.c
   src/compat/movement_fix.c
   src/compat/mouse_fix.c
+  src/compat/dinput_block.c
   src/compat/host_safety.c
   src/compat/ph_fixes.c
   src/compat/browser_safety.c
   src/compat/unified_menu.c
   src/renderer/d3d11/avp2m_d3d11.def)
 set_target_properties(avp2m_d3d11 PROPERTIES PREFIX "" SUFFIX ".ren")
-target_link_libraries(avp2m_d3d11 PRIVATE d3d11 dxgi dxguid user32 kernel32 ole32)
+target_link_libraries(avp2m_d3d11 PRIVATE d3d11 dxgi dxguid user32 gdi32 kernel32 ole32)
 
 # Tests: a fake stock renderer and a fake engine (run on Windows)
 add_library(fake_renderer SHARED tests/trace/fake_renderer.c)

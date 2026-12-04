@@ -27,6 +27,7 @@
 #include "../../compat/screenpos_hook.h"
 #include "../../compat/movement_fix.h"
 #include "../../compat/mouse_fix.h"
+#include "../../compat/dinput_block.h"
 #include "../../compat/host_safety.h"
 #include "../../compat/ph_fixes.h"
 #include "../../compat/browser_safety.h"
@@ -320,6 +321,16 @@ static float g_sky_fog[2] = { 0, 2000 };   /* SkyFogNearZ / SkyFogFarZ: stock fo
 static int g_fog_sky;             /* write_dlights_f: use the sky fog distances (sky pass) */
 static int g_burst_dump;          /* set when a burst starts: the next frame logs every visible object */
 static int g_vm_pct;
+/* view tuning (the dev panel, avp2m_view.cfg): level FOV percent, view-model FOV (as avp2m_vmfov, may go below
+   0 for smaller) and the view models' offset in camera space (right, up, forward, in world units) */
+static struct { int fov, vmfov; float vmx, vmy, vmz; } g_view = { 100, 0, 0, 0, 0 };
+static int g_view_init, g_dev_on;
+static float g_fov_k = 1.0f;          /* the level scene's FOV scale this frame (tan of half angle) */
+static float g_cur_yfov_game, g_level_aspect;   /* the game's own vertical FOV of the last level scene; its viewport's shape */
+static void view_init(void);
+static void view_save(void);
+static void dev_toggle(void);
+static void dev_release(void);
 static float g_vm_scale = 1.0f;   /* view-model magnification from avp2m_vmfov (1 = the level's Hor+ FOV) */
 static int g_vision = 1;          /* cvar avp2m_vision: follow the vision-mode console variables InvertHack and LMFullBright */
 static int g_lm_fullbright;       /* engine console variable LMFullBright (alien Hunting vision): world drawn at texture brightness */
@@ -355,12 +366,12 @@ static void read_fog(void)
     {   /* avp2m_vmfov: 0 = view models use the Hor+ level FOV (unchanged, as the 4:3 game showed them, with
            empty space beside them); 100 = the game's 4:3 horizontal FOV spread over the whole width (bigger);
            in between blends */
-        int p = cvar_int("avp2m_vmfov", 0);
+        int p;
         static int lastp = -1;
-        if (p < 0) p = 0;
-        if (p > 100) p = 100;
+        view_init();
+        p = g_view.vmfov;
         g_vm_pct = p;
-        if (p != lastp) { lastp = p; rlog("view models: avp2m_vmfov %d", p); }
+        if (p != lastp && !g_dev_on) { lastp = p; rlog("view models: fov %d", p); }
     }
     g_light_flags = cvar_int("avp2m_lightflags", g_parity);
     g_wide_overlays = cvar_int("avp2m_wideoverlay", 1);
@@ -542,6 +553,48 @@ static int cvar_int(const char *name, int def)
 {
     const char *s = cvar_string(name);
     return (s && *s) ? atoi(s) : def;
+}
+
+static void view_init(void)
+{
+    FILE *f;
+    if (g_view_init || !g_rs) return;
+    g_view_init = 1;
+    g_view.fov = cvar_int("avp2m_fov", 100);
+    g_view.vmfov = cvar_int("avp2m_vmfov", 0);
+    g_view.vmx = cvar_int("avp2m_vmx", 0) / 100.0f;
+    g_view.vmy = cvar_int("avp2m_vmy", 0) / 100.0f;
+    g_view.vmz = cvar_int("avp2m_vmz", 0) / 100.0f;
+    f = fopen("avp2m_view.cfg", "r");
+    if (f) {
+        char key[32];
+        float v;
+        while (fscanf(f, "%31s %f", key, &v) == 2) {
+            if (!strcmp(key, "fov")) g_view.fov = (int)v;
+            else if (!strcmp(key, "vmfov")) g_view.vmfov = (int)v;
+            else if (!strcmp(key, "vmx")) g_view.vmx = v;
+            else if (!strcmp(key, "vmy")) g_view.vmy = v;
+            else if (!strcmp(key, "vmz")) g_view.vmz = v;
+        }
+        fclose(f);
+    }
+    if (g_view.fov < 60) g_view.fov = 60;
+    if (g_view.fov > 160) g_view.fov = 160;
+    if (g_view.vmfov < -100) g_view.vmfov = -100;
+    if (g_view.vmfov > 150) g_view.vmfov = 150;
+    rlog("view: fov %d%%, view models fov %d offset %d,%d,%d (x100)%s", g_view.fov, g_view.vmfov, (int)(g_view.vmx * 100),
+         (int)(g_view.vmy * 100), (int)(g_view.vmz * 100), f ? " from avp2m_view.cfg" : "");
+}
+
+static void view_save(void)
+{
+    FILE *f = fopen("avp2m_view.cfg", "w");
+    if (f) {
+        fprintf(f, "fov %d\nvmfov %d\nvmx %.1f\nvmy %.1f\nvmz %.1f\n", g_view.fov, g_view.vmfov, g_view.vmx, g_view.vmy, g_view.vmz);
+        fclose(f);
+    }
+    rlog("view saved to avp2m_view.cfg: fov %d%%, view models fov %d offset %d,%d,%d (x100)%s", g_view.fov, g_view.vmfov,
+         (int)(g_view.vmx * 100), (int)(g_view.vmy * 100), (int)(g_view.vmz * 100), f ? "" : " (could not write the file)");
 }
 
 /* ------------------------------------------------------------------ */
@@ -1626,6 +1679,8 @@ static void release_device(void)
     SAFE_RELEASE(g_ps_bl_down, ID3D11PixelShader);
     SAFE_RELEASE(g_ps_bl_up, ID3D11PixelShader);
     bloom_release();
+    if (g_dev_on) dev_toggle();
+    dev_release();
     avp2m_fsr_release();
     SAFE_RELEASE(g_cbw, ID3D11Buffer);
     SAFE_RELEASE(g_spr_vb, ID3D11Buffer);
@@ -4086,12 +4141,13 @@ static void object_matrix(const uint8_t *o, const float *campos, const float *cr
     }
     if (RD32(o, OBJ_FLAGS) & 0x40) {   /* "really close": camera space */
         float w[12];
-        if (o[OBJ_TYPE] == 1 && g_vm_scale > 1.0001f) {
+        if (o[OBJ_TYPE] == 1 && fabsf(g_vm_scale - 1.0f) > 0.0001f) {
             /* first-person view models (weapon, hands): shown with a narrower field of view than the Hor+
                level view, so they reach further towards the sides of a wide screen (avp2m_vmfov). Scaling
                camera-space x and y at the same depth is the same as drawing them with a smaller FOV. */
             for (k = 0; k < 4; k++) { m[0 * 4 + k] *= g_vm_scale; m[1 * 4 + k] *= g_vm_scale; }
         }
+        if (o[OBJ_TYPE] == 1) { m[3] += g_view.vmx; m[7] += g_view.vmy; m[11] += g_view.vmz; }   /* view tuning: moved */
         for (k = 0; k < 4; k++) {
             int a;
             for (a = 0; a < 3; a++)
@@ -5577,9 +5633,9 @@ static void draw_sprites(const float *campos, const float *cr, const float *cu, 
             }
             if (scope) g_scope_bars = 1;
             else hx *= g_hor_factor;
-        } else if ((fl & 0x40) && g_vm_scale > 1.0001f) {
-            /* other camera-space sprites (muzzle flashes at the weapon) follow the view models' FOV */
-            for (k = 0; k < 3; k++) p[k] = campos[k] + pos[0] * g_vm_scale * cr[k] + pos[1] * g_vm_scale * cu[k] + pos[2] * cf[k];
+        } else if ((fl & 0x40) && (fabsf(g_vm_scale - 1.0f) > 0.0001f || g_view.vmx != 0 || g_view.vmy != 0 || g_view.vmz != 0)) {
+            /* other camera-space sprites (muzzle flashes at the weapon) follow the view models' FOV and offset */
+            for (k = 0; k < 3; k++) p[k] = campos[k] + (pos[0] * g_vm_scale + g_view.vmx) * cr[k] + (pos[1] * g_vm_scale + g_view.vmy) * cu[k] + (pos[2] + g_view.vmz) * cf[k];
             hx *= g_vm_scale; hy *= g_vm_scale;
         }
         col = (uint32_t)o[0x94] | ((uint32_t)o[0x95] << 8) | ((uint32_t)o[0x96] << 16) | ((uint32_t)o[0x97] << 24);
@@ -6434,6 +6490,16 @@ static void render_world(const uint8_t *sd)
     g_cur_yfov = yfov;
     g_hor_factor = 1.0f;
     g_vm_scale = 1.0f;
+    g_fov_k = 1.0f;
+    if (rc) {   /* view tuning: the level's FOV scaled (the dev panel, avp2m_fov) */
+        view_init();
+        g_cur_yfov_game = yfov;
+        if (g_view.fov != 100) {
+            float k = (float)g_view.fov / 100.0f;
+            float ny = 2.0f * atanf(tanf(yfov * 0.5f) * k), nx = 2.0f * atanf(tanf(xfov * 0.5f) * k);
+            if (ny > 0.05f && ny < 3.0f && nx > 0.05f && nx < 3.1f) { yfov = ny; xfov = nx; g_fov_k = k; g_cur_xfov = xfov; g_cur_yfov = yfov; }
+        }
+    }
     if (logged < 3) {
         rlog("scene: pos %d,%d,%d rot %d,%d,%d,%d (x1000) fov %d,%d (mrad) far %d rect %ld,%ld,%ld,%ld",
              (int)pos[0], (int)pos[1], (int)pos[2], (int)(rot[0] * 1000), (int)(rot[1] * 1000),
@@ -6571,6 +6637,7 @@ static void render_world(const uint8_t *sd)
             xfov = 2.0f * (float)atan(tan(xfov * 0.5) * (double)g_tw / (double)g_w);
             g_hor_factor = (float)g_tw / (float)g_w;
             g_vm_scale = 1.0f + (g_hor_factor - 1.0f) * (float)g_vm_pct / 100.0f;
+            if (g_vm_scale < 0.3f) g_vm_scale = 0.3f;
             vp.TopLeftX = 0;
             vp.Width = (float)g_tw;
             write_camera(pos, rot, xfov, yfov, nearz, farz, hdr_on, r, u, f);
@@ -6578,6 +6645,10 @@ static void render_world(const uint8_t *sd)
         } else {
             vp.TopLeftX += (float)g_xoff;   /* sub-rect scenes stay inside the 4:3 area */
         }
+    }
+    if (rc) {   /* view models keep their size when the level's FOV changes; the view-model FOV is separate */
+        g_vm_scale *= g_fov_k;
+        if (vp.Height > 0) g_level_aspect = vp.Width / vp.Height;
     }
 
     if (hdr_on) {
@@ -8168,6 +8239,233 @@ static void limit_frame_rate(void)
 }
 
 static void plain_log(const char *what);
+static void plain_log(const char *what);
+/* ------------------------------------------------------------------ */
+/* Dev panel (avp2m_devkey, default 46: Delete): frees the mouse and shows sliders for the level's field of view
+   and the first-person view models (their FOV and position). Values apply at once and are kept in
+   avp2m_view.cfg in the game folder (read at start, written when the panel closes); delete that file to go back
+   to the console settings (avp2m_fov, avp2m_vmfov, avp2m_vmx, avp2m_vmy, avp2m_vmz). While it is open the game
+   gets no mouse motion or buttons (dinput_block.c), and its cursor recentring is switched off. */
+#define DEV_ROWS 5
+#define DEV_W 640
+#define DEV_ROWH 54
+#define DEV_TOP 50
+#define DEV_H (DEV_TOP + DEV_ROWS * DEV_ROWH + 56)
+static const char *const k_dev_label[DEV_ROWS] = {
+    "World field of view", "View model field of view", "View model left / right", "View model up / down", "View model forward / back" };
+static const float k_dev_min[DEV_ROWS] = { 60, -100, -20, -20, -30 };
+static const float k_dev_max[DEV_ROWS] = { 160, 150, 20, 20, 30 };
+static const float k_dev_step[DEV_ROWS] = { 1, 1, 0.1f, 0.1f, 0.1f };
+static int g_dev_shows, g_dev_drag = -1, g_dev_dirty = 1, g_dev_hover = -1;
+static float g_dev_s = 1.0f, g_dev_x = 24, g_dev_y = 24;
+static ID3D11Texture2D *g_dev_tex;
+static ID3D11ShaderResourceView *g_dev_srv;
+static uint32_t g_dev_tw, g_dev_th;
+static HDC g_dev_dc;
+static HBITMAP g_dev_bmp;
+static uint32_t *g_dev_px;
+static HFONT g_dev_font, g_dev_bold;
+
+static float dev_get(int i)
+{
+    switch (i) {
+    case 0: return (float)g_view.fov;
+    case 1: return (float)g_view.vmfov;
+    case 2: return g_view.vmx;
+    case 3: return g_view.vmy;
+    default: return g_view.vmz;
+    }
+}
+static void dev_set(int i, float v)
+{
+    if (v < k_dev_min[i]) v = k_dev_min[i];
+    if (v > k_dev_max[i]) v = k_dev_max[i];
+    v = floorf(v / k_dev_step[i] + 0.5f) * k_dev_step[i];
+    if (v == dev_get(i)) return;
+    switch (i) {
+    case 0: g_view.fov = (int)v; break;
+    case 1: g_view.vmfov = (int)v; break;
+    case 2: g_view.vmx = v; break;
+    case 3: g_view.vmy = v; break;
+    default: g_view.vmz = v; break;
+    }
+    g_vm_pct = g_view.vmfov;
+    g_dev_dirty = 1;
+}
+
+static void dev_release(void)
+{
+    SAFE_RELEASE(g_dev_srv, ID3D11ShaderResourceView);
+    SAFE_RELEASE(g_dev_tex, ID3D11Texture2D);
+    if (g_dev_dc) DeleteDC(g_dev_dc);
+    if (g_dev_bmp) DeleteObject(g_dev_bmp);
+    if (g_dev_font) DeleteObject(g_dev_font);
+    if (g_dev_bold) DeleteObject(g_dev_bold);
+    g_dev_dc = NULL; g_dev_bmp = NULL; g_dev_font = g_dev_bold = NULL; g_dev_px = NULL;
+    g_dev_tw = g_dev_th = 0;
+}
+
+static void dev_fill(int x0, int y0, int x1, int y1, COLORREF c)
+{
+    RECT r;
+    HBRUSH b = CreateSolidBrush(c);
+    r.left = x0; r.top = y0; r.right = x1; r.bottom = y1;
+    FillRect(g_dev_dc, &r, b);
+    DeleteObject(b);
+}
+
+static void dev_text(int x, int y, int w, int h, const char *t, COLORREF c, HFONT f, UINT fl)
+{
+    RECT r;
+    r.left = x; r.top = y; r.right = x + w; r.bottom = y + h;
+    SelectObject(g_dev_dc, f);
+    SetTextColor(g_dev_dc, c);
+    DrawTextA(g_dev_dc, t, -1, &r, fl | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+}
+
+/* draws the panel with GDI into a bitmap and uploads it */
+static void dev_render(void)
+{
+    float S = g_dev_s;
+    uint32_t w = (uint32_t)(DEV_W * S), h = (uint32_t)(DEV_H * S), i;
+    int k;
+#define P(v) ((int)((v) * S))
+    if (w != g_dev_tw || h != g_dev_th || !g_dev_tex) {
+        BITMAPINFO bi;
+        D3D11_TEXTURE2D_DESC td;
+        dev_release();
+        memset(&bi, 0, sizeof bi);
+        bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+        bi.bmiHeader.biWidth = (LONG)w; bi.bmiHeader.biHeight = -(LONG)h;
+        bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+        g_dev_dc = CreateCompatibleDC(NULL);
+        g_dev_bmp = CreateDIBSection(g_dev_dc, &bi, DIB_RGB_COLORS, (void **)&g_dev_px, NULL, 0);
+        if (!g_dev_dc || !g_dev_bmp || !g_dev_px) { dev_release(); return; }
+        SelectObject(g_dev_dc, g_dev_bmp);
+        SetBkMode(g_dev_dc, TRANSPARENT);
+        g_dev_font = CreateFontA(-P(15), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+        g_dev_bold = CreateFontA(-P(17), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+        memset(&td, 0, sizeof td);
+        td.Width = w; td.Height = h; td.MipLevels = td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DYNAMIC; td.BindFlags = D3D11_BIND_SHADER_RESOURCE; td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &g_dev_tex)) ||
+            FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)g_dev_tex, NULL, &g_dev_srv))) { dev_release(); return; }
+        g_dev_tw = w; g_dev_th = h;
+    }
+    dev_fill(0, 0, (int)w, (int)h, RGB(20, 22, 26));
+    dev_fill(0, 0, (int)w, P(2), RGB(230, 140, 40));
+    dev_text(P(16), P(8), P(400), P(30), "AVP2M view tuning", RGB(240, 240, 240), g_dev_bold, DT_LEFT);
+    dev_text(P(300), P(8), P(DEV_W - 316), P(30), "Delete closes and saves", RGB(150, 150, 155), g_dev_font, DT_RIGHT);
+    for (k = 0; k < DEV_ROWS; k++) {
+        int top = P(DEV_TOP + k * DEV_ROWH), tx0 = P(16), tx1 = P(DEV_W - 16), ty = top + P(28);
+        float v = dev_get(k), t = (v - k_dev_min[k]) / (k_dev_max[k] - k_dev_min[k]);
+        char val[80];
+        int kx = tx0 + (int)((tx1 - tx0) * t);
+        COLORREF lc = (k == g_dev_drag || k == g_dev_hover) ? RGB(255, 255, 255) : RGB(205, 205, 210);
+        if (k == 0) {
+            float base = g_cur_yfov_game > 0.05f ? g_cur_yfov_game : 1.1781f;
+            float ny = 2.0f * atanf(tanf(base * 0.5f) * v / 100.0f);
+            float nx = 2.0f * atanf(tanf(ny * 0.5f) * (g_level_aspect > 0.1f ? g_level_aspect : 1.7778f));
+            sprintf(val, "%d%%   (%d x %d degrees)", (int)v, (int)(nx * 57.2958f + 0.5f), (int)(ny * 57.2958f + 0.5f));
+        } else if (k == 1) sprintf(val, "%d", (int)v);
+        else sprintf(val, "%.1f", v);
+        dev_text(tx0, top, P(360), P(24), k_dev_label[k], lc, g_dev_font, DT_LEFT);
+        dev_text(tx1 - P(260), top, P(260), P(24), val, RGB(240, 200, 150), g_dev_font, DT_RIGHT);
+        dev_fill(tx0, ty, tx1, ty + P(6), RGB(60, 62, 68));
+        {   /* the default's mark */
+            float d0 = k == 0 ? 100.0f : 0.0f;
+            int dx = tx0 + (int)((tx1 - tx0) * (d0 - k_dev_min[k]) / (k_dev_max[k] - k_dev_min[k]));
+            dev_fill(dx - P(1), ty - P(4), dx + P(1), ty + P(10), RGB(110, 112, 120));
+        }
+        dev_fill(tx0, ty, kx, ty + P(6), RGB(230, 140, 40));
+        dev_fill(kx - P(6), ty - P(8), kx + P(6), ty + P(14), RGB(245, 245, 245));
+    }
+    {
+        int by = P(DEV_H - 44);
+        dev_fill(P(16), by, P(136), by + P(30), g_dev_hover == 100 ? RGB(80, 82, 90) : RGB(55, 57, 63));
+        dev_text(P(16), by, P(120), P(30), "Reset", RGB(235, 235, 235), g_dev_font, DT_CENTER);
+        dev_text(P(150), by, P(DEV_W - 166), P(30), "Drag a slider, or point at one and turn the wheel", RGB(150, 150, 155), g_dev_font, DT_RIGHT);
+    }
+    GdiFlush();
+    for (i = 0; i < w * h; i++) g_dev_px[i] = (g_dev_px[i] & 0x00FFFFFFu) | 0xF0000000u;   /* GDI leaves alpha 0 */
+    {
+        D3D11_MAPPED_SUBRESOURCE m;
+        if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_dev_tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+            for (i = 0; i < h; i++) memcpy((uint8_t *)m.pData + i * m.RowPitch, g_dev_px + i * w, w * 4);
+            ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_dev_tex, 0);
+        }
+    }
+    g_dev_dirty = 0;
+#undef P
+}
+
+static void dev_draw(void)
+{
+    float s = (float)g_bb_h / 1080.0f;
+    if (s < 1.0f) s = 1.0f;
+    if (s > 2.5f) s = 2.5f;
+    if (s != g_dev_s) { g_dev_s = s; g_dev_dirty = 1; }
+    g_dev_x = g_dev_y = 24.0f * s;
+    if (g_dev_dirty || !g_dev_srv) dev_render();
+    if (!g_dev_srv) return;
+    flush_batch();
+    bind_pipeline(g_bb_rtv, (float)g_bb_w, (float)g_bb_h, g_samp_point);
+    push_quad(g_dev_srv, OPT2D_ALPHA, g_dev_x, g_dev_y, g_dev_x + g_dev_tw, g_dev_y + g_dev_th, 0, 0, 1, 1, 0xFFFFFFFFu);
+    flush_batch();
+}
+
+/* window mouse messages while the panel is open (client pixels = back buffer pixels) */
+static void dev_mouse(UINT m, int x, int y, int wheel)
+{
+    float S = g_dev_s, px = (x - g_dev_x) / S, py = (y - g_dev_y) / S;
+    int row = -1, hov;
+    if (px >= 0 && px < DEV_W && py >= DEV_TOP && py < DEV_TOP + DEV_ROWS * DEV_ROWH) row = (int)((py - DEV_TOP) / DEV_ROWH);
+    hov = row;
+    if (px >= 16 && px < 136 && py >= DEV_H - 44 && py < DEV_H - 14) hov = 100;
+    if (hov != g_dev_hover) { g_dev_hover = hov; g_dev_dirty = 1; }
+    if (m == WM_LBUTTONDOWN) {
+        if (hov == 100) {
+            g_view.fov = 100; g_view.vmfov = 0; g_view.vmx = g_view.vmy = g_view.vmz = 0;
+            g_vm_pct = 0; g_dev_dirty = 1;
+            return;
+        }
+        if (row >= 0) { g_dev_drag = row; SetCapture(g_hwnd); }
+    } else if (m == WM_LBUTTONUP) {
+        if (g_dev_drag >= 0) ReleaseCapture();
+        g_dev_drag = -1; g_dev_dirty = 1;
+    } else if (m == WM_MOUSEWHEEL && row >= 0) {
+        float st = k_dev_step[row] * (row >= 2 ? 2 : 1);
+        dev_set(row, dev_get(row) + (wheel > 0 ? st : -st));
+    }
+    if (g_dev_drag >= 0 && (m == WM_LBUTTONDOWN || m == WM_MOUSEMOVE)) {
+        float t = (px - 16) / (float)(DEV_W - 32);
+        if (t < 0) t = 0;
+        if (t > 1) t = 1;
+        dev_set(g_dev_drag, k_dev_min[g_dev_drag] + t * (k_dev_max[g_dev_drag] - k_dev_min[g_dev_drag]));
+    }
+}
+
+static void dev_toggle(void)
+{
+    g_dev_on = !g_dev_on;
+    view_init();
+    if (g_dev_on) {
+        avp2m_dinput_block(1, plain_log);
+        avp2m_cursor_set_free(1);
+        while (ShowCursor(TRUE) < 0 && g_dev_shows < 50) g_dev_shows++;
+        g_dev_dirty = 1;
+        rlog("dev panel open");
+    } else {
+        avp2m_dinput_block(0, plain_log);
+        avp2m_cursor_set_free(0);
+        while (g_dev_shows > 0) { ShowCursor(FALSE); g_dev_shows--; }
+        if (g_dev_drag >= 0) ReleaseCapture();
+        g_dev_drag = -1;
+        view_save();
+    }
+}
+
 static void present_frame(void)
 {
     uint32_t cw, ch;
@@ -8286,6 +8584,16 @@ static void present_frame(void)
         pg_select(menu && mss && g_bb_h >= 600);
     }
 
+    {   /* avp2m_devkey (virtual-key code, default 46: Delete; 0 disables) opens and closes the dev panel */
+        static int vkey = -1, vheld;
+        static DWORD lastv;
+        DWORD now = GetTickCount();
+        if (vkey < 0 || now - lastv > 2000) { vkey = cvar_int("avp2m_devkey", 46); lastv = now; }
+        if (vkey > 0 && vkey < 256 && g_hwnd && GetForegroundWindow() == g_hwnd && (GetAsyncKeyState(vkey) & 0x8000)) {
+            if (!vheld) { vheld = 1; dev_toggle(); }
+        } else vheld = 0;
+        if (g_dev_on && g_hwnd && GetForegroundWindow() != g_hwnd) dev_toggle();   /* alt-tabbed away: give the mouse back */
+    }
     {   /* avp2m_normalskey (virtual-key code, default 35: End; 0 disables) turns the
            normal maps off and on, to compare */
         static int nkey = -1, nheld;
@@ -8386,6 +8694,7 @@ static void present_frame(void)
             t0 = now;
         }
     }
+    if (g_dev_on) dev_draw();
     if (g_hdr_out && g_bb_real_rtv && g_sdr_srv && g_ps_hdrout && g_vs_fs && g_cb_hdr) {
         static int pw = -1, peak;
         static DWORD hl;
@@ -8510,6 +8819,16 @@ static LRESULT mouse_proc(int k, HWND h, UINT m, WPARAM w, LPARAM l)
         if (map_mouse_lparam(&l) && m != WM_MOUSEMOVE && nlog < 24) {
             nlog++;
             rlog("mouse: msg %04x at %d,%d -> game %d,%d", m, (short)LOWORD(l0), (short)HIWORD(l0), (short)LOWORD(l), (short)HIWORD(l));
+        }
+    }
+    if (outer && g_dev_on && h == g_hwnd) {   /* the dev panel has the mouse: the game sees none of it */
+        if (m == WM_SETCURSOR && LOWORD(l) == HTCLIENT) { SetCursor(LoadCursor(NULL, IDC_ARROW)); return TRUE; }
+        if (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) {
+            POINT pt;
+            pt.x = (short)LOWORD(l); pt.y = (short)HIWORD(l);
+            if (m == WM_MOUSEWHEEL || m == 0x020E) ScreenToClient(h, &pt);
+            dev_mouse(m, pt.x, pt.y, m == WM_MOUSEWHEEL ? (short)HIWORD(w) : 0);
+            return 0;
         }
     }
     if (outer && m == WM_SETCURSOR && h == g_hwnd && LOWORD(l) == HTCLIENT && !avp2m_game_cursor_started()) {

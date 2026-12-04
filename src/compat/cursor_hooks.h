@@ -20,4 +20,7 @@ int avp2m_game_cursor_started(void);
 /* Replace one import of a module (dll name, function name); *orig gets the old address. 1 if patched. */
 int avp2m_patch_import(HMODULE mod, const char *dll, const char *name, void *hook, void **orig);
 
+/* 1: the renderer's dev panel owns the cursor; the game's SetCursorPos and ClipCursor do nothing meanwhile. */
+void avp2m_cursor_set_free(int on);
+
 #endif

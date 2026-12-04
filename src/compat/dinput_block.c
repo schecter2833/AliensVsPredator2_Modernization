@@ -1,0 +1,142 @@
+/*
+ * Holding the game's DirectInput mouse still, for the renderer's dev panel (see dinput_block.h).
+ *
+ * lithtech.exe reads the mouse through dinput.dll (DirectInputCreateA). Every mouse device of one interface
+ * version shares one method table inside dinput.dll, so we make a mouse device of our own, find its tables
+ * (IDirectInputDevice, 2 and 7, which may be the same) and replace GetDeviceState and GetDeviceData there.
+ * The replacements call the real ones, so the device's buffer is still drained, and while the block is on they
+ * hand a mouse device nothing: no motion and no buttons. Keyboards pass through untouched. Nothing on disk
+ * changes, and with the block off every call goes straight through.
+ */
+#define DIRECTINPUT_VERSION 0x0700
+#include <windows.h>
+#include <dinput.h>
+#include <stdint.h>
+#include <string.h>
+#include "dinput_block.h"
+
+typedef HRESULT (WINAPI *GetDeviceState_t)(void *self, DWORD cb, void *data);
+typedef HRESULT (WINAPI *GetDeviceData_t)(void *self, DWORD cb, DIDEVICEOBJECTDATA *od, DWORD *n, DWORD fl);
+typedef HRESULT (WINAPI *GetCaps_t)(void *self, DIDEVCAPS *caps);
+typedef HRESULT (WINAPI *DICreateA_t)(HINSTANCE, DWORD, IDirectInputA **, IUnknown *);
+
+#define MAX_TABLES 4
+static struct { void **vt; GetDeviceState_t gds; GetDeviceData_t gdd; GetCaps_t caps; } g_tab[MAX_TABLES];
+static int g_ntab;
+static volatile LONG g_block;
+static struct { void *dev; int mouse; } g_devs[16];
+static int g_ndev;
+
+static int find_tab(void *self)
+{
+    void **vt = *(void ***)self;
+    int k;
+    for (k = 0; k < g_ntab; k++) if (g_tab[k].vt == vt) return k;
+    return -1;
+}
+
+static int is_mouse(void *self, int t)
+{
+    DIDEVCAPS c;
+    int k;
+    for (k = 0; k < g_ndev; k++) if (g_devs[k].dev == self) return g_devs[k].mouse;
+    memset(&c, 0, sizeof c);
+    c.dwSize = sizeof c;
+    k = SUCCEEDED(g_tab[t].caps(self, &c)) && (GET_DIDEVICE_TYPE(c.dwDevType) == DIDEVTYPE_MOUSE || GET_DIDEVICE_TYPE(c.dwDevType) == 0x12);
+    if (g_ndev < 16) { g_devs[g_ndev].dev = self; g_devs[g_ndev].mouse = k; g_ndev++; }
+    return k;
+}
+
+static HRESULT WINAPI hook_gds(void *self, DWORD cb, void *data)
+{
+    int t = find_tab(self);
+    HRESULT r;
+    if (t < 0) return DIERR_GENERIC;
+    r = g_tab[t].gds(self, cb, data);
+    if (g_block && SUCCEEDED(r) && data && is_mouse(self, t)) memset(data, 0, cb);
+    return r;
+}
+
+static HRESULT WINAPI hook_gdd(void *self, DWORD cb, DIDEVICEOBJECTDATA *od, DWORD *n, DWORD fl)
+{
+    int t = find_tab(self);
+    HRESULT r;
+    if (t < 0) return DIERR_GENERIC;
+    r = g_tab[t].gdd(self, cb, od, n, fl);
+    if (g_block && SUCCEEDED(r) && n && is_mouse(self, t)) {
+        DWORD left = (fl & DIGDD_PEEK) ? 0 : *n;
+        /* drain what is queued, so nothing is replayed when the block ends */
+        while (left && od && !(fl & DIGDD_PEEK)) {
+            DWORD m = *n;
+            if (FAILED(g_tab[t].gdd(self, cb, od, &m, 0)) || !m) break;
+            left = m;
+        }
+        *n = 0;
+    }
+    return r;
+}
+
+static void patch(void **slot, void *fn)
+{
+    DWORD old;
+    if (*slot == fn) return;
+    if (!VirtualProtect(slot, sizeof(void *), PAGE_READWRITE, &old)) return;
+    *slot = fn;
+    VirtualProtect(slot, sizeof(void *), old, &old);
+}
+
+static void add_table(void *itf)
+{
+    void **vt = *(void ***)itf;
+    int k;
+    for (k = 0; k < g_ntab; k++) if (g_tab[k].vt == vt) return;
+    if (g_ntab >= MAX_TABLES) return;
+    k = g_ntab++;
+    g_tab[k].vt = vt;
+    g_tab[k].caps = (GetCaps_t)vt[3];
+    g_tab[k].gds = (GetDeviceState_t)vt[9];
+    g_tab[k].gdd = (GetDeviceData_t)vt[10];
+    if (g_tab[k].gds == (GetDeviceState_t)hook_gds || g_tab[k].gdd == (GetDeviceData_t)hook_gdd) { g_ntab--; return; }
+    patch(&vt[9], (void *)hook_gds);
+    patch(&vt[10], (void *)hook_gdd);
+}
+
+static int install(void (*log)(const char *))
+{
+    static int state;   /* 0 not tried, 1 installed, -1 failed */
+    HMODULE di;
+    DICreateA_t create;
+    IDirectInputA *dinp = NULL;
+    IDirectInputDeviceA *dev = NULL;
+    void *q;
+    char b[120];
+    if (state) return state > 0;
+    state = -1;
+    di = GetModuleHandleA("dinput.dll");
+    if (!di) { if (log) log("dev panel: dinput.dll is not loaded, the mouse can't be held"); return 0; }
+    create = (DICreateA_t)(void *)GetProcAddress(di, "DirectInputCreateA");
+    if (!create || FAILED(create(GetModuleHandleA(NULL), 0x0700, &dinp, NULL)) || !dinp) {
+        if (log) log("dev panel: DirectInputCreateA failed");
+        return 0;
+    }
+    if (SUCCEEDED(IDirectInput_CreateDevice(dinp, &GUID_SysMouse, &dev, NULL)) && dev) {
+        add_table(dev);
+        if (SUCCEEDED(IDirectInputDevice_QueryInterface(dev, &IID_IDirectInputDevice2A, &q)) && q) { add_table(q); ((IUnknown *)q)->lpVtbl->Release((IUnknown *)q); }
+        if (SUCCEEDED(IDirectInputDevice_QueryInterface(dev, &IID_IDirectInputDevice7A, &q)) && q) { add_table(q); ((IUnknown *)q)->lpVtbl->Release((IUnknown *)q); }
+        IDirectInputDevice_Release(dev);
+    }
+    IDirectInput_Release(dinp);
+    if (!g_ntab) { if (log) log("dev panel: no DirectInput mouse device, the mouse can't be held"); return 0; }
+    /* pin dinput.dll: its tables now point into us, and we into it */
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_PIN, "dinput.dll", &di);
+    if (log) { wsprintfA(b, "dev panel: DirectInput mouse held through %d method table(s)", g_ntab); log(b); }
+    state = 1;
+    return 1;
+}
+
+int avp2m_dinput_block(int on, void (*log)(const char *))
+{
+    int ok = install(log);
+    InterlockedExchange(&g_block, on && ok);
+    return ok;
+}
