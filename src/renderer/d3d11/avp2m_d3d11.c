@@ -331,7 +331,8 @@ static float g_cur_yfov_game, g_level_aspect;   /* the game's own vertical FOV o
 static float g_cur_yfov, g_cur_xfov;  /* (defined with the scene state below) */
 typedef struct { float pos[3], rot[4], xfov, yfov, nearz, farz; int hdr_on; } g_cam_t;
 static g_cam_t g_cam;   /* the last camera write_camera made */
-static void write_camera_near(float nearz, float farz);
+static float g_cam_voff[3];   /* write_camera's voff: the camera position when positions are relative to it */
+static void write_camera_near(float nearz, float farz, int rel);
 static void view_init(void);
 static void view_save(void);
 static void dev_toggle(void);
@@ -667,7 +668,7 @@ static void view_save(void)
    that edge's two ends, which is what keeps neighbouring patches together; edges whose ends' normals differ a
    lot (hard edges) are bent less. Subdivision follows the edge's size on screen. */
 static const char k_hlsl_pn[] =
-    "cbuffer C : register(b0) { float4x4 vp; float4 lmscale; };\n"
+    "cbuffer C : register(b0) { float4x4 vp; float4 lmscale; float4 voff; };\n"
     "cbuffer W : register(b1) { float4 w0, w1, w2, wt, wf; };\n"
     "cbuffer PN : register(b4) { float4 pnp; float4 pcam; };\n"   /* x strength, y max factor, z density, w displacement; pcam camera */
     "cbuffer ML : register(b3) { float4 mld; float4 msp; float4 mcam; float4 mcr; float4 mcu; float4 mex; };\n"
@@ -721,7 +722,7 @@ static const char k_hlsl_pn[] =
     "  float3 p = cp[0].wp * w * w * w + cp[1].wp * u * u * u + cp[2].wp * v * v * v\n"
     "    + pc.b210 * 3 * w * w * u + pc.b120 * 3 * w * u * u + pc.b201 * 3 * w * w * v\n"
     "    + pc.b021 * 3 * u * u * v + pc.b102 * 3 * w * v * v + pc.b012 * 3 * u * v * v + pc.b111 * 6 * w * u * v;\n"
-    "  o.wp = p; o.p = mul(float4(p, 1), vp);\n"
+    "  o.wp = p + voff.xyz; o.p = mul(float4(p, 1), vp);\n"
     "  o.uv = cp[0].uv * w + cp[1].uv * u + cp[2].uv * v; o.luv = cp[0].luv * w + cp[1].luv * u + cp[2].luv * v;\n"
     "  o.c = cp[0].c * w + cp[1].c * u + cp[2].c * v;\n"
     /* pushed along the smooth normal by the skin's height map (or the guess without one), up to each
@@ -734,11 +735,11 @@ static const char k_hlsl_pn[] =
     "    float hgt; if (mcr.w > 0.5) { uint hw, hh, hn; ht.GetDimensions(0, hw, hh, hn);\n"
     "      hgt = ht.SampleLevel(s, o.uv, max(log2(max(hw, hh) / 256.0), 0)).r * 2 - 1; } else hgt = dheight(o.uv);\n"
     "    if (ln > 1e-8) { p += n * rsqrt(ln) * hgt * min(A, cap) * f;\n"
-    "      o.wp = p; o.p = mul(float4(p, 1), vp); } }\n"
+    "      o.wp = p + voff.xyz; o.p = mul(float4(p, 1), vp); } }\n"
     "  return o; }\n";
 
 static const char k_hlsl3d[] =
-    "cbuffer C : register(b0) { float4x4 vp; float4 lmscale; };\n"
+    "cbuffer C : register(b0) { float4x4 vp; float4 lmscale; float4 voff; };\n"
     "Texture2D t : register(t0); Texture2D lm : register(t1); Texture2D nm : register(t2);\n"
     "cbuffer ML : register(b3) { float4 mld; float4 msp; float4 mcam; float4 mcr; float4 mcu; float4 mex; };\n"
     "SamplerState s : register(s0); SamplerState sl : register(s1);\n"
@@ -839,7 +840,7 @@ static const char k_hlsl3d[] =
     "  return ((i.c.a > 0.5 ? base * lmscale.x : base) * bf + dyn(i.wp, Nb)) * wcol.rgb; }\n"
     "VO vs(VI i) { VO o; float4 p = float4(i.p, 1);\n"
     "  float3 wp = float3(dot(w0, p), dot(w1, p), dot(w2, p));\n"
-    "  o.p = mul(float4(wp, 1), vp); o.uv = i.uv; o.luv = i.luv; o.c = i.c; o.wp = wp; return o; }\n"
+    "  o.p = mul(float4(wp, 1), vp); o.uv = i.uv; o.luv = i.luv; o.c = i.c; o.wp = wp + voff.xyz; return o; }\n"
     /* wet sheen (avp2m_gloss): a highlight from the model's main light plus a rim at grazing angles, for
        glossy skins (aliens, predators); msp.x strength, msp.y sharpness, mcam the camera */
     /* msp.z 1: one wet material (aliens). 2: predators, metal and skin told apart per pixel by colour:
@@ -1143,7 +1144,7 @@ static int create_objects(void)
     if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &g_cb))) return 0;
 
     memset(&bd, 0, sizeof bd);
-    bd.ByteWidth = 80;               /* float4x4 vp + float4 lmscale */
+    bd.ByteWidth = 96;               /* float4x4 vp + float4 lmscale + float4 voff (camera-relative positions' offset) */
     bd.Usage = D3D11_USAGE_DYNAMIC;
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -4191,8 +4192,11 @@ static void rot33(const float *m, const float *v, float *o)
 }
 
 /* Object-to-world 3x4 from position, rotation quaternion and scale. */
+/* rel: a really-close object's matrix relative to the camera (camera position not added). Far from the level's
+   origin (the lower levels sit 30000 units out) float positions are only good to a few thousandths of a unit, and a
+   first-person weapon an inch from the eye built in level space then shook ("warbly"); stock draws them in camera space. */
 static void object_matrix(const uint8_t *o, const float *campos, const float *cr, const float *cu,
-                          const float *cf, float *m)
+                          const float *cf, float *m, int rel)
 {
     const float *pos = (const float *)(o + OBJ_POS), *sc = (const float *)(o + 0xAC);
     float r[3], u[3], f[3];
@@ -4234,7 +4238,7 @@ static void object_matrix(const uint8_t *o, const float *campos, const float *cr
             int a;
             for (a = 0; a < 3; a++)
                 w[a * 4 + k] = cr[a] * m[0 * 4 + k] + cu[a] * m[1 * 4 + k] + cf[a] * m[2 * 4 + k] +
-                               (k == 3 ? campos[a] : 0.0f);
+                               (k == 3 && !rel ? campos[a] : 0.0f);
         }
         memcpy(m, w, sizeof w);
     }
@@ -4801,7 +4805,10 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                 if (nbad) rlog("  model %p: %lu of %lu nodes odd", (const void *)o, (unsigned long)nbad, (unsigned long)nnodes);
             }
         }
-        object_matrix(o, campos, cr, cu, cf, om);
+        int vm_rel = g_level_frame && (RD32(o, OBJ_FLAGS) & 0x40) != 0;   /* positions relative to the camera */
+        const float zero3[3] = { 0, 0, 0 };
+        const float *cb = vm_rel ? zero3 : campos;                       /* the camera in this object's positions */
+        object_matrix(o, campos, cr, cu, cf, om, vm_rel);
         int vm_stretch = (RD32(o, OBJ_FLAGS) & 0x40) && o[OBJ_TYPE] == 1 && g_level_frame && (g_view.vmstretch > 0 || g_view.vmanchor > 0);
         nmodels++;
         {   /* name each model once (diagnostics) */
@@ -5061,7 +5068,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                 xform34(om, acc, wp);
                 if (vm_stretch) {   /* view tuning: the part nearest the eye spread out towards the screen's edge (the cut-off
                                        back of a weapon leaves the screen instead of showing its open end) */
-                    float c[3] = { wp[0] - campos[0], wp[1] - campos[1], wp[2] - campos[2] };
+                    float c[3] = { wp[0] - cb[0], wp[1] - cb[1], wp[2] - cb[2] };
                     float cx = c[0] * cr[0] + c[1] * cr[1] + c[2] * cr[2], cy = c[0] * cu[0] + c[1] * cu[1] + c[2] * cu[2];
                     float cz = c[0] * cf[0] + c[1] * cf[1] + c[2] * cf[2], t = (g_view.vmdepth - cz) / g_view.vmdepth;
                     if (t > 0 && g_view.vmstretch > 0) {
@@ -5070,7 +5077,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                         sf = 1.0f + g_view.vmstretch / 100.0f * t * t;
                         cx *= sf; cy *= sf;
                     }
-                    for (k = 0; k < 3; k++) wp[k] = campos[k] + cx * cr[k] + cy * cu[k] + cz * cf[k];
+                    for (k = 0; k < 3; k++) wp[k] = cb[k] + cx * cr[k] + cy * cu[k] + cz * cf[k];
                 }
                 memcpy(skinned + vi * 3, wp, sizeof wp);
                 rot33(om, nrm, n2);
@@ -5092,7 +5099,8 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                     int li;
                     for (li = 0; li < g_nmlights; li++) {
                         const MLight *L = &g_mlights[li];
-                        float d[3] = { L->pos[0] - wp[0], L->pos[1] - wp[1], L->pos[2] - wp[2] };
+                        float d[3] = { L->pos[0] - wp[0] - (cb == campos ? 0 : campos[0]), L->pos[1] - wp[1] - (cb == campos ? 0 : campos[1]),
+                                       L->pos[2] - wp[2] - (cb == campos ? 0 : campos[2]) };
                         float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) + 1e-6f;
                         float ndl = (d[0] * n2[0] + d[1] * n2[1] + d[2] * n2[2]) / (dist * len);
                         float att = 1.0f - dist / L->radius;
@@ -5127,7 +5135,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                 uint32_t q2;
                 for (q2 = 0; q2 < nverts; q2++) {
                     const float *wq = skinned + q2 * 3;
-                    float c[3] = { wq[0] - campos[0], wq[1] - campos[1], wq[2] - campos[2] };
+                    float c[3] = { wq[0] - cb[0], wq[1] - cb[1], wq[2] - cb[2] };
                     float cz = c[0] * cf[0] + c[1] * cf[1] + c[2] * cf[2], cx = c[0] * cr[0] + c[1] * cr[1] + c[2] * cr[2];
                     vm_out[q2] = cz > 0.05f ? cx < -1.02f * cz * h43 : cx < 0;
                     vm_cull += vm_out[q2];
@@ -5140,7 +5148,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                 uint32_t q2, nu = 0;
                 for (q2 = 0; q2 < nverts; q2++) {
                     const float *wq = skinned + q2 * 3;
-                    float c[3] = { wq[0] - campos[0], wq[1] - campos[1], wq[2] - campos[2] };
+                    float c[3] = { wq[0] - cb[0], wq[1] - cb[1], wq[2] - cb[2] };
                     float cz = c[0] * cf[0] + c[1] * cf[1] + c[2] * cf[2];
                     if (cz > 0.5f) { su += (c[0] * cr[0] + c[1] * cr[1] + c[2] * cr[2]) / (cz * h43); sz += cz; nu++; }
                 }
@@ -5150,7 +5158,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                 else sh = nu && sz / nu < 150.0f ? vm_anchor_shear(su / nu) : 0;
                 if (sh != 0) for (q2 = 0; q2 < nverts; q2++) {
                     float *wq = skinned + q2 * 3;
-                    float c[3] = { wq[0] - campos[0], wq[1] - campos[1], wq[2] - campos[2] };
+                    float c[3] = { wq[0] - cb[0], wq[1] - cb[1], wq[2] - cb[2] };
                     float dx = sh * (c[0] * cf[0] + c[1] * cf[1] + c[2] * cf[2]);
                     for (k = 0; k < 3; k++) wq[k] += dx * cr[k];
                 }
@@ -5439,7 +5447,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
            hacking device and the rifle show through each other) */
         v1.MinDepth = 0.0f; v1.MaxDepth = 0.05f;
         ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &v1);
-        write_camera_near(0.01f, 200.0f);   /* a short far plane: the depth range of their own is small */
+        write_camera_near(0.01f, 200.0f, 1);   /* a short far plane: the depth range of their own is small; camera at 0 */
         ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_ms ? g_ps_ms : g_ps3d, NULL, 0);
         ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_mdl_nodepth ? g_ds_off : g_ds_on, 0);
         ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
@@ -5503,7 +5511,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
     }
     if (nrc && nvp) {
         ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &vp0);
-        write_camera_near(g_cam.nearz, g_cam.farz);
+        write_camera_near(g_cam.nearz, g_cam.farz, 0);
     }
     prof_end(PF_DRAWS);
 }
@@ -5902,7 +5910,7 @@ static void draw_sprites(const float *campos, const float *cr, const float *cu, 
         if (o[OBJ_TYPE] != 6 || !readable(o, 0x240) || !RD32(o, 0x1F0)) continue;
         tex = get_texture((void *)(uintptr_t)RD32(o, 0x1F0));
         if (!tex) continue;
-        object_matrix(o, campos, cr, cu, cf, om);
+        object_matrix(o, campos, cr, cu, cf, om, 0);
         fl2 = RD32(o, OBJ_FLAGS2);
         blend = (fl2 & 4) ? SPR_ADD : (fl2 & 8) ? SPR_MUL : SPR_ALPHA;
         sentinel = o + 0x1B0;
@@ -6289,18 +6297,25 @@ static void write_camera(const float *pos, const float *rot, float xfov, float y
         int i, j;
         for (i = 0; i < 4; i++) for (j = 0; j < 4; j++) o[i * 4 + j] = m[j * 4 + i];
         o[16] = g_lmscale * g_lm_sat; o[17] = (float)g_lmdebug; o[18] = hdr_on ? 1.0f : 0.0f; o[19] = g_normals_off ? 0.0f : (float)g_normals / 100.0f;
+        /* voff: added to positions for shading only (fog, dynamic lights) when they are relative to the camera */
+        o[20] = g_cam_voff[0]; o[21] = g_cam_voff[1]; o[22] = g_cam_voff[2]; o[23] = 0;
         ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cb3d, 0);
     }
 }
 
 /* the last camera again with another near plane (the really-close objects: stock ReallyCloseNearZ, 0.01) */
-static void write_camera_near(float nearz, float farz)
+static void write_camera_near(float nearz, float farz, int rel)
 {
-    float pos[3], rot[4], r[3], u[3], f[3];
+    float pos[3] = { 0, 0, 0 }, rot[4], r[3], u[3], f[3], keep[3];
     float n0 = g_cam.nearz, f0 = g_cam.farz;
-    memcpy(pos, g_cam.pos, 12); memcpy(rot, g_cam.rot, 16);
+    memcpy(keep, g_cam.pos, 12);
+    if (!rel) memcpy(pos, g_cam.pos, 12);
+    else memcpy(g_cam_voff, g_cam.pos, 12);
+    memcpy(rot, g_cam.rot, 16);
     write_camera(pos, rot, g_cam.xfov, g_cam.yfov, nearz, farz, g_cam.hdr_on, r, u, f);
     g_cam.nearz = n0; g_cam.farz = f0;   /* the scene's own planes stay what write_camera_near(g_cam.nearz, g_cam.farz) puts back */
+    memcpy(g_cam.pos, keep, 12);
+    g_cam_voff[0] = g_cam_voff[1] = g_cam_voff[2] = 0;
 }
 
 /* Sky (draw mode 1): SceneDesc +0x84/+0x90 sky box min/max, +0x9C/+0xA8 sky
