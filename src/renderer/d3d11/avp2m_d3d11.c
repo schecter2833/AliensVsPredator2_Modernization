@@ -586,6 +586,8 @@ static float vm_anchor_shear(float u)
         t = u < -1 ? -1 : u;
     return t * (A - 1.0f) * g_view.vmanchor / 100.0f * h43;
 }
+static uint8_t vm_out[4096];   /* view-model vertices beyond the 4:3 picture's left edge (avp2m_vmcull) */
+static int g_vm_cull = 1;
 static const void *g_vm_shear_obj[8];
 static float g_vm_shear[8];
 static int g_vm_shear_next;
@@ -4982,6 +4984,7 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
             }
         }
         float vm_su = 0, vm_sh = 0;
+        uint32_t vm_cull = 0;
         uint32_t vm_su_n = 0;
         {   /* the move found for this object last frame (vm_anchor_shear) */
             int q;
@@ -5115,6 +5118,21 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                 }
             }
             prof_end(PF_VERTS);
+            vm_cull = 0;
+            if (vm_stretch && g_vm_cull && g_level_aspect > 1.34f && nverts <= 4096) {
+                /* parts of the first-person model beyond the left edge of the 4:3 picture it was made for (the off hand
+                   that the pistol view keeps below the left of the screen) were never meant to be seen; a wide screen
+                   shows them, so triangles lying wholly out there are left out */
+                float h43 = tanf(g_cur_yfov * 0.5f) * (4.0f / 3.0f);
+                uint32_t q2;
+                for (q2 = 0; q2 < nverts; q2++) {
+                    const float *wq = skinned + q2 * 3;
+                    float c[3] = { wq[0] - campos[0], wq[1] - campos[1], wq[2] - campos[2] };
+                    float cz = c[0] * cf[0] + c[1] * cf[1] + c[2] * cf[2], cx = c[0] * cr[0] + c[1] * cr[1] + c[2] * cr[2];
+                    vm_out[q2] = cz > 0.05f ? cx < -1.02f * cz * h43 : cx < 0;
+                    vm_cull += vm_out[q2];
+                }
+            }
             if ((vm_stretch || (g_level_frame && tex && emis_class(tex) == 2)) && g_view.vmanchor > 0 && nverts <= 4096) {
                 /* view models against the screen's sides (vm_anchor_shear), the piece as a whole; also the muzzle
                    flash models the game puts in the world at the first-person weapon */
@@ -5321,6 +5339,10 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
                 const uint8_t *t = tris + ti * 0x20;
                 const float *uv = (const float *)(t + 8);
                 int c;
+                if (vm_cull) {
+                    const uint16_t *ix = (const uint16_t *)t;
+                    if (ix[0] < nverts && ix[1] < nverts && ix[2] < nverts && vm_out[ix[0]] && vm_out[ix[1]] && vm_out[ix[2]]) continue;
+                }
                 for (c = 0; c < 3; c++) {
                     uint32_t idx = ((const uint16_t *)t)[c];
                     WVertex *w = vv + nv_out;
@@ -5412,9 +5434,12 @@ static void draw_models(const float *campos, const float *cr, const float *cu, c
         D3D11_VIEWPORT v1 = vp0;
         if (!nrc || !nvp) break;
         ntrans = 0; envon = 0; rcull = 0; pnon = 0;
-        v1.MinDepth = 0.0f; v1.MaxDepth = 0.002f;
+        /* the depth range: in front of the level (its depth is 0.05 only 1.05 units from the eye, nearer than the
+           player can stand to a wall), and wide enough that their own parts still sort (0.002 made parts of the
+           hacking device and the rifle show through each other) */
+        v1.MinDepth = 0.0f; v1.MaxDepth = 0.05f;
         ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &v1);
-        write_camera_near(0.01f, 1000.0f);   /* a short far plane: the depth range of their own is small */
+        write_camera_near(0.01f, 200.0f);   /* a short far plane: the depth range of their own is small */
         ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_ms ? g_ps_ms : g_ps3d, NULL, 0);
         ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, g_mdl_nodepth ? g_ds_off : g_ds_on, 0);
         ID3D11DeviceContext_OMSetBlendState(g_ctx, g_blend[OPT2D_SOLID], bf, 0xFFFFFFFFu);
@@ -6714,6 +6739,7 @@ static void render_world(const uint8_t *sd)
             g_normals = cvar_int("avp2m_normals", 100);
             g_gloss = cvar_int("avp2m_gloss", 100);
             g_smooth = cvar_int("avp2m_smooth", 100);
+            g_vm_cull = cvar_int("avp2m_vmcull", 1);
             g_smooth_human = cvar_int("avp2m_smoothhuman", 30); if (g_smooth_human < 0) g_smooth_human = 0; if (g_smooth_human > 200) g_smooth_human = 200;
             g_smooth_pred = cvar_int("avp2m_smoothpred", 30); if (g_smooth_pred < 0) g_smooth_pred = 0; if (g_smooth_pred > 200) g_smooth_pred = 200;
             g_displace = cvar_int("avp2m_displace", 100);

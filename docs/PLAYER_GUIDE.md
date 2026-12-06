@@ -155,6 +155,7 @@ Open an issue on the project's GitHub page. Include:
 - a screenshot if you can.
 
 | `avp2m_vmanchor` | Wide screens: how far the first-person weapon moves out towards the screen's right edge (percent, 25; 100 against the edge, 0 as at 4:3) |
+| `avp2m_vmcull` | Wide screens: leave out the parts of the first-person model beyond the left edge of the 4:3 picture, which were never meant to be seen (the pistol view's off hand) (1; 0 shows them) |
 | `avp2m_smoothhuman`, `avp2m_smoothpred` | How much of the model smoothing humans and predators get, percent (30 each; 100 = as much as the aliens). The full curve made them look puffy |
 | `avp2m_devkey` | Opens the view tuning panel (virtual-key code, 46: Delete; 0 off): frees the mouse, with sliders for the level FOV and the view models' FOV, size and position. Values are saved to `avp2m_view.cfg` in the game folder when it closes and used from then on; delete the file to go back to `avp2m_fov`, `avp2m_vmfov`, `avp2m_vmsize`, `avp2m_vmstretch`, `avp2m_vmdepth`, `avp2m_vmx`/`vmy`/`vmz` |
 | `avp2m_burstkey` | Hold to save a burst of screenshots to `avp2m_burst\` for a report (virtual-key code, 48: the 0 key; 122 F11, 96 numpad 0) |
