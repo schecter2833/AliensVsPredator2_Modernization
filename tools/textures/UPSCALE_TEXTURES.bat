@@ -72,8 +72,8 @@ for /d /r "%WORK%\src" %%d in (*) do call :upfolder "%%d"
 
 rem --- 3. cut the wrapped edges off and write mods\textures ---
 echo.
-echo Step 3 of 4: writing mods\textures...
-"%~dp0avp2m_textures.exe" crop "%WORK%\up" "%~dp0mods\textures" %SCALE% %PAD% || goto :fail
+echo Step 3 of 4: writing mods\textures ^(human skins get some of the original texture back^)...
+"%~dp0avp2m_textures.exe" crop "%WORK%\up" "%~dp0mods\textures" %SCALE% %PAD% "%WORK%\src" || goto :fail
 
 rem --- 4. compress for the GPU (the 32-bit game runs out of memory on uncompressed 4x textures) ---
 echo.

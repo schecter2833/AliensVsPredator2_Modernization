@@ -2,7 +2,7 @@
  * avp2m_textures.exe - writes the game's textures as PNG files, from the player's own install.
  *
  *   avp2m_textures.exe extract <output folder> <pad> <AVP2 folder> [Primal Hunt folder]
- *   avp2m_textures.exe crop <upscaled folder> <output folder> <scale> <pad>
+ *   avp2m_textures.exe crop <upscaled folder> <output folder> <scale> <pad> [originals folder]
  *   avp2m_textures.exe pack <mods\textures folder>
  *   avp2m_textures.exe heights <mods\textures folder>
  *   avp2m_textures.exe stars <mods\textures folder>
@@ -14,7 +14,8 @@
  * upscale draws outlines on faces), creatures (aliens, predators) and the level get stronger relief.
  * Character skins (creatures, people) also get a height map <name>_h.dds (BC4) for the renderer's
  * displacement: the skin's broad shapes from its shading, evened out so dark and bright skins rise alike.
- * heights makes only those, for skins packed before height maps existed.
+ * heights makes only those, for skins packed before height maps existed. Only aliens and the predalien get them
+ * (the renderer displaces nothing else).
  * Starfields (the menus' space backdrops, the levels' night skies; a list below) are rebuilt with sharp
  * stars (stars.c): the AI upscale turns small stars into blobs. They are kept uncompressed (block
  * compression smears points again). stars remakes only those, for textures packed before it existed.
@@ -305,9 +306,37 @@ static void make_dirs(char *path)
     }
 }
 
-static unsigned g_crop_done, g_crop_skip, g_crop_bad;
+static unsigned g_crop_done, g_crop_skip, g_crop_bad, g_crop_regrain;
+static int kind_of(const char *path);
+#define REGRAIN_MIX 0.3f   /* share of the plain enlargement in human skins (tried Dec 2026: the AI look alone read as cel shading) */
 
-static void crop_tree(const char *in, const char *out, unsigned scale, unsigned pad)
+/* Catmull-Rom sample of a BGRA image at (x, y) in pixels (centres at .5), wrapping (the sources carry their wrapped
+   edges already, so clamping would do too) */
+static void bicubic(const uint8_t *p, unsigned w, unsigned h, float x, float y, float *out)
+{
+    int ix = (int)floorf(x - 0.5f), iy = (int)floorf(y - 0.5f), i, j, c;
+    float fx = x - 0.5f - ix, fy = y - 0.5f - iy, wx[4], wy[4];
+    #define CR(t, a) ((a) == 0 ? ((-0.5f*(t)+1.0f)*(t)-0.5f)*(t) : (a) == 1 ? (1.5f*(t)-2.5f)*(t)*(t)+1.0f : \
+                      (a) == 2 ? ((-1.5f*(t)+2.0f)*(t)+0.5f)*(t) : (0.5f*(t)-0.5f)*(t)*(t))
+    for (i = 0; i < 4; i++) { wx[i] = CR(fx, i); wy[i] = CR(fy, i); }
+    #undef CR
+    for (c = 0; c < 3; c++) out[c] = 0;
+    for (j = 0; j < 4; j++) {
+        int yy = iy - 1 + j;
+        yy = yy < 0 ? 0 : yy >= (int)h ? (int)h - 1 : yy;
+        for (i = 0; i < 4; i++) {
+            int xx = ix - 1 + i;
+            const uint8_t *q;
+            xx = xx < 0 ? 0 : xx >= (int)w ? (int)w - 1 : xx;
+            q = p + ((size_t)yy * w + xx) * 4;
+            for (c = 0; c < 3; c++) out[c] += q[c] * wx[i] * wy[j];
+        }
+    }
+}
+
+/* crop: cut the wrapped edges off; with the originals' folder (orig), human skins also get a plain enlargement of the
+   original mixed back in (REGRAIN_MIX), so cloth and skin keep their material instead of the AI's flat paint */
+static void crop_tree(const char *in, const char *out, unsigned scale, unsigned pad, const char *orig)
 {
     char pat[MAX_PATH * 2], src[MAX_PATH * 2], dst[MAX_PATH * 2];
     WIN32_FIND_DATAA fd;
@@ -320,7 +349,12 @@ static void crop_tree(const char *in, const char *out, unsigned scale, unsigned 
         if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
         _snprintf(src, sizeof src, "%s\\%s", in, fd.cFileName); src[sizeof src - 1] = 0;
         _snprintf(dst, sizeof dst, "%s\\%s", out, fd.cFileName); dst[sizeof dst - 1] = 0;
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { crop_tree(src, dst, scale, pad); continue; }
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            char osub[MAX_PATH * 2];
+            if (orig) { _snprintf(osub, sizeof osub, "%s\\%s", orig, fd.cFileName); osub[sizeof osub - 1] = 0; }
+            crop_tree(src, dst, scale, pad, orig ? osub : NULL);
+            continue;
+        }
         if (n < 5 || _stricmp(fd.cFileName + n - 4, ".png")) continue;
         if (GetFileAttributesA(dst) != INVALID_FILE_ATTRIBUTES) { g_crop_skip++; continue; }
         {
@@ -331,6 +365,28 @@ static void crop_tree(const char *in, const char *out, unsigned scale, unsigned 
             if (!o) { free(px); g_crop_bad++; continue; }
             for (y = 0; y < hh - 2 * cut; y++)
                 memcpy(o + (size_t)y * (w - 2 * cut) * 4, px + ((size_t)(y + cut) * w + cut) * 4, (size_t)(w - 2 * cut) * 4);
+            if (orig && kind_of(dst) == 1 /* KIND_HUMAN */) {
+                char op[MAX_PATH * 2];
+                unsigned ow, oh, x;
+                uint8_t *sp;
+                _snprintf(op, sizeof op, "%s\\%s", orig, fd.cFileName); op[sizeof op - 1] = 0;
+                sp = read_png(op, &ow, &oh);
+                if (sp && ow * scale == w && oh * scale == hh) {
+                    unsigned cw = w - 2 * cut, ch = hh - 2 * cut;
+                    for (y = 0; y < ch; y++) for (x = 0; x < cw; x++) {
+                        float c3[3];
+                        uint8_t *d = o + ((size_t)y * cw + x) * 4;
+                        int c;
+                        bicubic(sp, ow, oh, (x + cut + 0.5f) / scale, (y + cut + 0.5f) / scale, c3);
+                        for (c = 0; c < 3; c++) {
+                            float v = d[c] * (1.0f - REGRAIN_MIX) + c3[c] * REGRAIN_MIX;
+                            d[c] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v + 0.5f);
+                        }
+                    }
+                    g_crop_regrain++;
+                }
+                free(sp);
+            }
             make_dirs(dst);
             if (write_png(dst, o, w - 2 * cut, hh - 2 * cut)) g_crop_done++; else g_crop_bad++;
             free(o); free(px);
@@ -367,6 +423,18 @@ static int kind_of(const char *path)
             return KIND_HUMAN;
     }
     return KIND_WORLD;
+}
+
+/* The renderer displaces only aliens and the predalien (humans and predators looked puffy with it), so only their
+   skins get height maps; the others would be loaded for nothing. */
+static int wants_height(const char *path)
+{
+    char up[MAX_PATH * 2];
+    size_t i;
+    if (kind_of(path) != KIND_CREATURE) return 0;
+    for (i = 0; path[i] && i < sizeof up - 1; i++) up[i] = (char)toupper((unsigned char)path[i]);
+    up[i] = 0;
+    return !has(up, "PRED") || has(up, "PREDALIEN");
 }
 
 typedef struct { unsigned w, h; uint8_t *p; } Img;   /* BGRA */
@@ -626,7 +694,7 @@ static void write_height(const char *src, const Img *im, int kind)
 {
     char hds[MAX_PATH * 2];
     Img hm;
-    if (kind != KIND_HUMAN && kind != KIND_CREATURE) return;
+    if (kind != KIND_CREATURE || !wants_height(src)) return;
     _snprintf(hds, sizeof hds, "%.*s_h.dds", (int)strlen(src) - 4, src); hds[sizeof hds - 1] = 0;
     hm = height_map(im, kind == KIND_HUMAN);
     if (hm.p) { if (write_dds(hds, hm, 4)) g_ht_done++; else g_pk_bad++; free(hm.p); }
@@ -650,7 +718,7 @@ static void heights_tree(const char *dir)
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { heights_tree(src); continue; }
         if (n < 5 || _stricmp(fd.cFileName + n - 4, ".png") || (n > 6 && (!_stricmp(fd.cFileName + n - 6, "_n.png") || !_stricmp(fd.cFileName + n - 6, "_h.png")))) continue;
         kind = kind_of(src);
-        if (kind != KIND_HUMAN && kind != KIND_CREATURE) continue;
+        if (kind != KIND_CREATURE || !wants_height(src)) continue;
         _snprintf(hds, sizeof hds, "%.*s_h.dds", (int)strlen(src) - 4, src); hds[sizeof hds - 1] = 0;
         if (newer(hds, src)) { g_pk_skip++; continue; }
         im.p = read_png(src, &im.w, &im.h);
@@ -799,7 +867,7 @@ int main(int argc, char **argv)
     }
     if (argc < 5 || (_stricmp(argv[1], "extract") && _stricmp(argv[1], "crop"))) {
         printf("avp2m_textures extract <output folder> <pad> <AVP2 folder> [Primal Hunt folder]\n"
-               "avp2m_textures crop <upscaled folder> <output folder> <scale> <pad>\n"
+               "avp2m_textures crop <upscaled folder> <output folder> <scale> <pad> [originals folder]\n"
                "avp2m_textures pack <mods\\textures folder>\n"
                "avp2m_textures heights <mods\\textures folder>\n"
                "avp2m_textures stars <mods\\textures folder>\n");
@@ -812,8 +880,9 @@ int main(int argc, char **argv)
     }
     if (!_stricmp(argv[1], "crop")) {
         if (argc < 6) return 2;
-        crop_tree(argv[2], argv[3], (unsigned)atoi(argv[4]), (unsigned)atoi(argv[5]));
-        printf("Done: %u written, %u already there, %u not readable\n", g_crop_done, g_crop_skip, g_crop_bad);
+        crop_tree(argv[2], argv[3], (unsigned)atoi(argv[4]), (unsigned)atoi(argv[5]), argc > 6 ? argv[6] : NULL);
+        printf("Done: %u written (%u human skins with the original mixed back in), %u already there, %u not readable\n",
+               g_crop_done, g_crop_regrain, g_crop_skip, g_crop_bad);
         return 0;
     }
     pad = (unsigned)atoi(argv[3]);
