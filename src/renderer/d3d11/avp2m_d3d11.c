@@ -6792,8 +6792,9 @@ static void render_world(const uint8_t *sd)
             }
             if (!(g_particle_scale > 0.01f && g_particle_scale < 100.0f)) g_particle_scale = 1.0f;
             g_model_sat = (float)cvar_int("avp2m_modelsat", 200) / 100.0f;
-            g_softlight = cvar_int("avp2m_softlight", g_parity ? 0 : 1);
-            g_human_grade = cvar_int("avp2m_humangrade", g_parity ? 0 : 100);
+            /* off unless asked for (tried on Dec 4; the matte humans were liked without them) */
+            g_softlight = cvar_int("avp2m_softlight", 0);
+            g_human_grade = cvar_int("avp2m_humangrade", 0);
             if (!(g_model_sat > 0.05f && g_model_sat < 8.0f)) g_model_sat = 2.0f;
             g_exposure = (float)cvar_int("avp2m_exposure", 100) / 100.0f;
             if (!(g_exposure > 0.05f && g_exposure < 16.0f)) g_exposure = 1.0f;

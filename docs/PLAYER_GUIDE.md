@@ -85,9 +85,9 @@ When it's done you can delete the `avp2m_texwork` folder. Keep `mods\textures`. 
 | `avp2m_normals` | normal map strength in percent (100) |
 | `avp2m_gloss` | sheen on aliens and predators, and the small glint on humans' bare metal, in percent (100) |
 | `avp2m_sp60` | 1 keeps AVP2 single player at its original 60 frames a second (0: follows `avp2m_maxfps`) |
-| `avp2m_softlight` | characters' light wrapped and rolled off instead of clipped (1) |
+| `avp2m_softlight` | characters' light wrapped and rolled off instead of clipped (off by default; 1 turns it on) |
 | `avp2m_prof` | 1 writes frame timing (CPU and GPU) to the log every 5 seconds |
-| `avp2m_humangrade` | humans' low-key film grade in percent (100, 0 off) |
+| `avp2m_humangrade` | humans' low-key film grade in percent (off by default; try 100) |
 | `avp2m_hdrout` | 1: HDR display output (needs Windows HDR on and `avp2m_hdr`) |
 | `avp2m_bloom` | Glow around flares, muzzle flashes and lamps, percent (100 with HDR output, otherwise 0; needs `avp2m_hdr`) |
 | `avp2m_bloomthr` | How bright light must be to glow, x100 (90); lower makes more of the scene glow |
