@@ -28,7 +28,7 @@ enum { GAME_NONE, GAME_AVP2, GAME_PH };
 
 enum {
     ID_PLAY = 100, ID_SAVE, ID_QUIT, ID_BROWSE,
-    ID_AVP2DIR, ID_PHDIR, ID_BROWSEPH, ID_WINDOWED, ID_RES, ID_VSYNC, ID_MAXFPS, ID_MOVIES, ID_VMFOV, ID_HDR, ID_FSR, ID_SHARPEN,
+    ID_AVP2DIR, ID_PHDIR, ID_BROWSEPH, ID_WINDOWED, ID_RES, ID_VSYNC, ID_MAXFPS, ID_MOVIES, ID_VMFOV, ID_HDR, ID_HDROUT, ID_FSR, ID_SHARPEN,
     ID_SCOPE, ID_MOVEFIX, ID_MOUSEFIX, ID_HOSTSAFE, ID_PHFIXES, ID_BROWSERSAFE, ID_PVS, ID_UNIFIED, ID_EXTRA, ID_STATUS
 };
 
@@ -36,7 +36,7 @@ typedef struct Settings {
     char avp2dir[MAX_PATH];
     char phdir[MAX_PATH];   /* Primal Hunt's data, when the launcher's folder is a copy without the .rez files */
     int windowed, vsync, skipmovies, fsr, scope43, movefix, mousefix, hostsafe, phfixes, browsersafe, pvs, unified;
-    int maxfps, vmfov, hdr, sharpen;
+    int maxfps, vmfov, hdr, hdrout, sharpen;
     char res[32];       /* "" = as set in the game, else "WxH" */
     char extra[512];
 } Settings;
@@ -75,6 +75,7 @@ static void load_settings(void)
     g_s.maxfps = ini_int("maxfps", 0);
     g_s.vmfov = ini_int("vmfov", 0);
     g_s.hdr = ini_int("hdr", 0);
+    g_s.hdrout = ini_int("hdrout", 0);
     g_s.fsr = ini_int("fsr", 0);
     g_s.sharpen = ini_int("sharpen", 0);
     g_s.scope43 = ini_int("scope43", 0);
@@ -99,6 +100,7 @@ static void save_settings(void)
     ini_put_int("maxfps", g_s.maxfps);
     ini_put_int("vmfov", g_s.vmfov);
     ini_put_int("hdr", g_s.hdr);
+    ini_put_int("hdrout", g_s.hdrout);
     ini_put_int("fsr", g_s.fsr);
     ini_put_int("sharpen", g_s.sharpen);
     ini_put_int("scope43", g_s.scope43);
@@ -187,6 +189,7 @@ static void read_controls(void)
     g_s.sharpen = get_int(ID_SHARPEN, 0, 100);
     g_s.hdr = (int)SendDlgItemMessageA(g_wnd, ID_HDR, CB_GETCURSEL, 0, 0);
     if (g_s.hdr < 0) g_s.hdr = 0;
+    g_s.hdrout = IsDlgButtonChecked(g_wnd, ID_HDROUT) == BST_CHECKED;
     sel = (int)SendDlgItemMessageA(g_wnd, ID_RES, CB_GETCURSEL, 0, 0);
     g_s.res[0] = 0;
     if (sel > 0) SendDlgItemMessageA(g_wnd, ID_RES, CB_GETLBTEXT, sel, (LPARAM)g_s.res);
@@ -260,8 +263,9 @@ static int build_command(char *cmd, size_t n)
         cat(cmd, n, " +GameScreenWidth %u +GameScreenHeight %u +GameBitDepth 32", w, h);
     cat(cmd, n, " +avp2m_vsync %d +avp2m_maxfps %d +avp2m_vmfov %d +avp2m_hdr %d +avp2m_fsr %d +avp2m_sharpen %d"
                 " +avp2m_scope43 %d +avp2m_movefix %d +avp2m_mousefix %d +avp2m_hostsafety %d +avp2m_phfixes %d +avp2m_browsersafety %d +avp2m_pvs %d",
-        g_s.vsync, g_s.maxfps, g_s.vmfov, g_s.hdr, g_s.fsr, g_s.sharpen, g_s.scope43, g_s.movefix, g_s.mousefix, g_s.hostsafe, g_game == GAME_PH ? g_s.phfixes : 0, g_s.browsersafe, g_s.pvs);
+        g_s.vsync, g_s.maxfps, g_s.vmfov, g_s.hdrout && !g_s.hdr ? 1 : g_s.hdr, g_s.fsr, g_s.sharpen, g_s.scope43, g_s.movefix, g_s.mousefix, g_s.hostsafe, g_game == GAME_PH ? g_s.phfixes : 0, g_s.browsersafe, g_s.pvs);
     if (g_game == GAME_PH && g_s.unified) cat(cmd, n, " +avp2m_unified 1");
+    if (g_s.hdrout) cat(cmd, n, " +avp2m_hdrout 1");
     if (g_s.extra[0]) cat(cmd, n, " %s", g_s.extra);
     return 1;
 }
@@ -362,6 +366,8 @@ static void create_controls(void)
     SendMessageA(c, CB_ADDSTRING, 0, (LPARAM)"Reinhard");
     SendMessageA(c, CB_SETCURSEL, g_s.hdr >= 0 && g_s.hdr <= 2 ? g_s.hdr : 0, 0);
     y += 32;
+    /* HDR display output needs the HDR scene (avp2m_hdr): with tone mapping off it is played with ACES */
+    check("HDR display output (turn on HDR in Windows' display settings first)", 12, y, 496, ID_HDROUT, g_s.hdrout); y += 26;
     check("AMD FSR 1 upscaling (when the game resolution is below the screen's)", 12, y, 496, ID_FSR, g_s.fsr); y += 26;
     label("Sharpening, percent (0 = off, try 30-60):", 12, y, 290);
     edit_int(345, y, 60, ID_SHARPEN, g_s.sharpen);
@@ -435,7 +441,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     wc.lpszClassName = "avp2m_launcher";
     RegisterClassA(&wc);
-    r.bottom = g_game == GAME_PH ? (g_ph_here ? 646 : 702) : 538;
+    r.bottom = g_game == GAME_PH ? (g_ph_here ? 672 : 728) : 564;
     AdjustWindowRect(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
     g_wnd = CreateWindowA("avp2m_launcher", APP_TITLE " " AVP2M_VERSION, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                           CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, inst, NULL);

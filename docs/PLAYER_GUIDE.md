@@ -28,6 +28,7 @@ needed; you can also delete the two files.
 - **VSync** and **Frame rate cap:** the game is fixed to run correctly at any frame rate, so these are about
   smoothness and power. For example, VSync on, or a cap a little below your screen's refresh rate.
 - **HDR tone mapping:** Off keeps the original look. ACES and Reinhard are optional looks.
+- **HDR display output:** for an HDR monitor. Turn on HDR in Windows' display settings first. The picture sits at your Windows SDR brightness, and lights, flares and muzzle flashes go brighter, up to the display's peak. With tone mapping Off, it plays with ACES.
 - **Sharpening (0-100):** AMD FSR 1 sharpening. 30-60 is a good range; 0 is off.
 - **AMD FSR 1 upscaling:** if your graphics card is slow, set the game's resolution lower than the screen's. FSR
   then upscales it with more detail than a plain stretch.
