@@ -6755,8 +6755,8 @@ static void render_world(const uint8_t *sd)
             g_gloss = cvar_int("avp2m_gloss", 100);
             g_smooth = cvar_int("avp2m_smooth", 100);
             g_vm_cull = cvar_int("avp2m_vmcull", 1);
-            g_smooth_human = cvar_int("avp2m_smoothhuman", 30); if (g_smooth_human < 0) g_smooth_human = 0; if (g_smooth_human > 200) g_smooth_human = 200;
-            g_smooth_pred = cvar_int("avp2m_smoothpred", 30); if (g_smooth_pred < 0) g_smooth_pred = 0; if (g_smooth_pred > 200) g_smooth_pred = 200;
+            g_smooth_human = cvar_int("avp2m_smoothhuman", 30); g_smooth_human = g_smooth_human < 0 ? 0 : g_smooth_human > 200 ? 200 : g_smooth_human;
+            g_smooth_pred = cvar_int("avp2m_smoothpred", 30); g_smooth_pred = g_smooth_pred < 0 ? 0 : g_smooth_pred > 200 ? 200 : g_smooth_pred;
             g_displace = cvar_int("avp2m_displace", 100);
             if (g_displace < 0) g_displace = 0;
             if (g_displace > 400) g_displace = 400;
@@ -6799,12 +6799,12 @@ static void render_world(const uint8_t *sd)
             g_exposure = (float)cvar_int("avp2m_exposure", 100) / 100.0f;
             if (!(g_exposure > 0.05f && g_exposure < 16.0f)) g_exposure = 1.0f;
             g_bloom = cvar_int("avp2m_bloom", g_hdr_out ? 100 : 0);
-            if (g_bloom < 0) g_bloom = 0; if (g_bloom > 1000) g_bloom = 1000;
+            g_bloom = g_bloom < 0 ? 0 : g_bloom > 1000 ? 1000 : g_bloom;
             g_bloom_thr = cvar_int("avp2m_bloomthr", 90);
-            g_glow_muzzle = cvar_int("avp2m_glowmuzzle", 180); if (g_glow_muzzle < 0) g_glow_muzzle = 0; if (g_glow_muzzle > 2000) g_glow_muzzle = 2000;
-            g_spr_sat = cvar_int("avp2m_sprsat", 140); if (g_spr_sat < 0) g_spr_sat = 0; if (g_spr_sat > 400) g_spr_sat = 400;
-            g_glow_lights = cvar_int("avp2m_glowlights", 140); if (g_glow_lights < 0) g_glow_lights = 0; if (g_glow_lights > 2000) g_glow_lights = 2000;
-            if (g_bloom_thr < 10) g_bloom_thr = 10; if (g_bloom_thr > 1000) g_bloom_thr = 1000;
+            g_glow_muzzle = cvar_int("avp2m_glowmuzzle", 180); g_glow_muzzle = g_glow_muzzle < 0 ? 0 : g_glow_muzzle > 2000 ? 2000 : g_glow_muzzle;
+            g_spr_sat = cvar_int("avp2m_sprsat", 140); g_spr_sat = g_spr_sat < 0 ? 0 : g_spr_sat > 400 ? 400 : g_spr_sat;
+            g_glow_lights = cvar_int("avp2m_glowlights", 140); g_glow_lights = g_glow_lights < 0 ? 0 : g_glow_lights > 2000 ? 2000 : g_glow_lights;
+            g_bloom_thr = g_bloom_thr < 10 ? 10 : g_bloom_thr > 1000 ? 1000 : g_bloom_thr;
             last = now;
         }
     }
@@ -8962,7 +8962,8 @@ static void present_frame(void)
         if (pw < 0 || nowh - hl > 2000) {
             pw = cvar_int("avp2m_paperwhite", 0); if (pw <= 0) pw = g_sdr_white_nits > 0 ? g_sdr_white_nits : 200;
             peak = cvar_int("avp2m_peaknits", 1000); hl = nowh;
-            if (pw < 80) pw = 80; if (pw > 1000) pw = 1000; if (peak < pw) peak = pw; if (peak > 10000) peak = 10000;
+            pw = pw < 80 ? 80 : pw > 1000 ? 1000 : pw;
+            peak = peak < pw ? pw : peak > 10000 ? 10000 : peak;
         }
         flush_batch();
         if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_cb_hdr, 0, D3D11_MAP_WRITE_DISCARD, 0, &hm))) {

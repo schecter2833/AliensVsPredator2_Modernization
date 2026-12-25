@@ -26,7 +26,14 @@ for m in re.finditer(r'static const char (k_hlsl\w*)\[\] =', s):
     parts = re.findall(r'"((?:[^"\\]|\\.)*)"', s[m.end():end])
     blobs[m.group(1)] = ''.join(parts).encode().decode('unicode_escape')
 
-entries = sorted(set(re.findall(r'compile\((k_hlsl\w*),[^;]*?NULL, NULL, "(\w+)", "(\w+)"', s)))
+entries = set(re.findall(r'compile\((k_hlsl\w*),[^;]*?NULL, NULL, "(\w+)", "(\w+)"', s))
+# entry points compiled from a table of names, e.g. the glow's { "ps_pre", "ps_down", "ps_up" }
+for m in re.finditer(r'compile\((k_hlsl\w*),[^;]*?NULL, NULL, (\w+)\[k\], "(\w+)"', s):
+    t = re.search(r'\b' + m.group(2) + r'\[\d*\] = \{([^}]*)\}', s[:m.start()][-2000:])
+    if t:
+        for name in re.findall(r'"(\w+)"', t.group(1)):
+            entries.add((m.group(1), name, m.group(3)))
+entries = sorted(entries)
 if not entries:
     sys.exit('no compile() calls found')
 

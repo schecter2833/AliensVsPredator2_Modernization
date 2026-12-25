@@ -136,6 +136,14 @@ static UINT WINAPI hook_GetRawInputData(HRAWINPUT h, UINT cmd, LPVOID data, PUIN
     return r;
 }
 
+/* 1: path is under the Windows folder (System32, SysWOW64): the system's own dinput.dll, not a game's proxy */
+static int in_windows_dir(const char *path)
+{
+    char win[MAX_PATH];
+    UINT n = GetWindowsDirectoryA(win, sizeof win);
+    return n && n < sizeof win && !_strnicmp(path, win, n) && (path[n] == '\\' || !path[n]);
+}
+
 /* Replace one import of a module (from dll). Returns 1 if patched. */
 int avp2m_patch_import(HMODULE mod, const char *dll, const char *name, void *hook, void **orig)
 {
@@ -211,6 +219,14 @@ int avp2m_hook_cursor_apis(void)
         if (!GetModuleFileNameA(mods[i], path, sizeof path)) continue;
         file = strrchr(path, '\\');
         file = file ? file + 1 : path;
+        /* Primal Hunt's community client (phcli.dll, loaded by the dinput.dll in its folder) turns the view by raw
+           mouse input too: only that import, so the dev panel can hold the view still */
+        if (!lstrcmpiA(file, "phcli.dll") || (!lstrcmpiA(file, "dinput.dll") && !in_windows_dir(path))) {
+            if (nseen < 64) seen[nseen++] = mods[i];
+            patched += patch_import(mods[i], "GetRawInputData", (void *)hook_GetRawInputData, (void **)&real_GetRawInputData);
+            if (g_log) { char b[MAX_PATH + 40]; wsprintfA(b, "cursor hooks: %s, %d imports patched so far", file, patched); g_log(b); }
+            continue;
+        }
         /* only the game's own modules: the engine and the client shell */
         if (lstrcmpiA(file, "lithtech.exe") && lstrcmpiA(file, "cshell.dll")) continue;
         if (nseen < 64) seen[nseen++] = mods[i];
